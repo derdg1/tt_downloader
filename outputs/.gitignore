@@ -1,5 +1,6 @@
 config.json
 analysis.json
+thumbs/
 likes.json
 *.tmp
 videos/

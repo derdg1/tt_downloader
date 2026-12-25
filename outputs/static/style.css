@@ -9,10 +9,10 @@ svg { width: 32px; height: 32px; fill: currentColor; display: block; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 #stage { position: relative; height: 100vh; height: 100dvh; margin: 0 auto; overflow: hidden; background: #000; }
-#feed { height: 100%; overflow-y: scroll; scroll-snap-type: y mandatory; overscroll-behavior: contain;
+#feed { height: 100%; contain: strict; overflow-y: scroll; scroll-snap-type: y mandatory; overscroll-behavior: contain;
   scrollbar-width: none; outline: none; }
 #feed::-webkit-scrollbar { display: none; }
-.slide { position: relative; height: 100%; scroll-snap-align: start; scroll-snap-stop: always; overflow: hidden;
+.slide { position: relative; height: 100%; scroll-snap-align: start; scroll-snap-stop: always; contain: strict;
   user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: pan-y; }
 .slide video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
 .slide::after { content: ""; position: absolute; inset: auto 0 0; height: 40%; pointer-events: none;
@@ -26,7 +26,7 @@ header button { pointer-events: auto; }
 #tabs [aria-current=true] { color: #fff; box-shadow: inset 0 -3px var(--accent); }
 .icon { width: 44px; height: 44px; display: grid; place-items: center; flex: none; }
 .icon svg { width: 26px; height: 26px; }
-header .icon { position: absolute; right: 8px; top: calc(env(safe-area-inset-top) + 8px); filter: drop-shadow(0 1px 2px #0009); }
+header .icon { position: absolute; right: 8px; top: calc(env(safe-area-inset-top) + 8px); }
 
 .caption { position: absolute; z-index: 2; left: 14px; right: 84px; bottom: calc(env(safe-area-inset-bottom) + 34px);
   text-shadow: 0 1px 3px #000c; }
@@ -36,7 +36,9 @@ header .icon { position: absolute; right: 8px; top: calc(env(safe-area-inset-top
 .rail { position: absolute; z-index: 2; right: 8px; bottom: calc(env(safe-area-inset-bottom) + 40px);
   display: grid; gap: 14px; justify-items: center; }
 .rail button { width: 60px; min-height: 54px; display: grid; justify-items: center; gap: 2px; font-size: 12px; font-weight: 600;
-  filter: drop-shadow(0 1px 2px #000a); }
+  text-shadow: 0 1px 3px #000c; }
+/* Kontur statt filter: drop-shadow, das Safari über Video in jedem Bild neu berechnet */
+.rail svg, header .icon svg { stroke: #0005; stroke-width: .6; paint-order: stroke; overflow: visible; }
 .rail .like[aria-pressed=true] svg, .rail .auto[aria-pressed=true] { color: var(--accent); }
 .rail .like[aria-pressed=true] svg { animation: pop .3s; }
 @keyframes pop { 40% { transform: scale(1.35); } }
@@ -82,8 +84,8 @@ header .icon { position: absolute; right: 8px; top: calc(env(safe-area-inset-top
 .meta { display: flex; justify-content: space-between; align-items: center; color: var(--dim); font-size: 14px; }
 .meta button { min-height: 44px; text-decoration: underline; text-underline-offset: 3px; }
 #grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(30%, 170px), 1fr)); gap: 6px; }
-.tile { position: relative; aspect-ratio: 3/4; overflow: hidden; border-radius: 4px; background: var(--panel); text-align: left; }
-.tile video { width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+.tile { position: relative; aspect-ratio: 3/4; overflow: hidden; border-radius: 4px; background: var(--panel); text-align: left; contain: strict; }
+.tile img { width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
 .tile span { position: absolute; inset: auto 0 0; padding: 28px 8px 7px; font-size: 13px; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: linear-gradient(transparent, #000c); }
 
 @media (min-width: 700px) {

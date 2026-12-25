@@ -93,6 +93,18 @@ def extract_frames(path, duration):
     return frames
 
 
+def thumbnail(path):
+    """Kleines JPEG für Übersicht und Feed oder b"", wenn keins lesbar ist."""
+    for time in ("0.5", "0"):  # sehr kurze Videos: erstes Bild
+        data = run(["ffmpeg", "-nostdin", "-v", "error", "-threads", "1", "-ss", time,
+                    "-i", "file:%s" % path, "-frames:v", "1", "-vf",
+                    "scale=480:480:force_original_aspect_ratio=increase,format=yuvj420p",
+                    "-c:v", "mjpeg", "-q:v", "6", "-f", "image2pipe", "-"], 30)
+        if data:
+            return data
+    return b""
+
+
 class Whisper:
     """Spracherkennung mit faster-whisper; optional."""
 
@@ -108,6 +120,7 @@ class Whisper:
                 # wird es beim ersten Mal ins Datenvolume geladen.
                 offline = os.environ.get("CLIPFEED_WHISPER_DOWNLOAD") != "1"
                 self.model = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8",
+                                          cpu_threads=max(1, (os.cpu_count() or 2) // 2),
                                           local_files_only=offline)
             except Exception as error:
                 print("Spracherkennung nicht verfügbar: %s" % error, flush=True)
