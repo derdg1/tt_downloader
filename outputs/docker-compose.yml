@@ -1,0 +1,23 @@
+# Portainer-Stack. Die Variablen werden in Portainer unter "Environment variables" gesetzt.
+services:
+  clipfeed:
+    image: ghcr.io/derdg1/tt_downloader:latest
+    pull_policy: always
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:8080"
+    volumes:
+      - "${VIDEO_DIR:?Bitte VIDEO_DIR auf deinen Videoordner setzen}:/videos:ro"
+      - data:/data
+    environment:
+      CLIPFEED_HOSTS: "${HOSTS:-}"
+      CLIPFEED_LLM_URL: "${LLM_URL:-http://host.docker.internal:8000/v1}"
+      CLIPFEED_MODEL: "${MODEL:-}"
+      CLIPFEED_API_KEY: "${API_KEY:-}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  data:

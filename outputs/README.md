@@ -67,6 +67,43 @@ Einstellungen in `config.json`, alle optional:
 - Ohne Whisper funktioniert die Analyse auch, dann nur anhand der Bilder.
 - Andere lokale Server mit OpenAI-kompatibler Schnittstelle gehen über `llm_url` ebenso.
 
+## Als Container mit Portainer
+
+GitHub Actions testet jeden Stand von `main` und legt ihn als Image für amd64 und arm64 ab:
+`ghcr.io/derdg1/tt_downloader:latest`. Tags wie `v1.2.0` ergeben zusätzlich `:1.2.0`.
+
+**Stack anlegen:** Portainer → Stacks → Add stack → Repository
+
+| Feld | Wert |
+|---|---|
+| Repository URL | `https://github.com/derdg1/tt_downloader` |
+| Repository reference | `refs/heads/main` |
+| Compose path | `outputs/docker-compose.yml` |
+
+Darunter bei „Environment variables“ eintragen:
+
+| Variable | Bedeutung |
+|---|---|
+| `VIDEO_DIR` | **Pflicht:** Videoordner auf dem Docker-Rechner, z. B. `/volume1/videos` |
+| `PORT` | Port, Standard `8080` |
+| `HOSTS` | Rechnernamen, über die du die Seite öffnest, z. B. `nas.local`. Bei IP-Adressen nicht nötig |
+| `LLM_URL` | Adresse von oMLX, z. B. `http://192.168.1.20:8000/v1`. Standard ist der Docker-Rechner selbst |
+| `MODEL`, `API_KEY` | wie `model` und `api_key` in `config.json` |
+
+Zuerst muss das Image öffentlich sein: GitHub → Profil → Packages → `tt_downloader` → Package settings →
+Change visibility → Public. Alternativ in Portainer unter Registries `ghcr.io` mit GitHub-Benutzername und
+einem Token mit dem Recht `read:packages` eintragen.
+
+**Automatisch aktualisieren (optional):** Den Webhook des Stacks oder Containers in Portainer kopieren und in
+GitHub unter Settings → Secrets and variables → Actions als `PORTAINER_WEBHOOK` speichern. Die Pipeline ruft
+ihn nach jedem neuen Image auf. Dazu muss Portainer aus dem Internet erreichbar sein. Sonst in Portainer beim
+Stack „Pull and redeploy“ mit „Re-pull image“ nutzen.
+
+- oMLX läuft nicht im Container, sondern weiter auf dem Mac, und muss dort Anfragen aus dem Netz annehmen.
+- Der Container läuft als Benutzer 1000 und braucht Leserechte auf den Videos. Er kann sie nicht verändern.
+- Likes, Analysen und das Whisper-Modell (rund 0,5 GB, geladen bei der ersten Analyse) liegen im Volume `data`.
+- Es gibt kein Passwort. Gib den Port nicht ins Internet frei.
+
 ## Gut zu wissen
 
 - Unterordner werden mit eingelesen; der Ordnername erscheint als Autor. Liegt neben dem Video eine

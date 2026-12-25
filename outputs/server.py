@@ -147,14 +147,14 @@ def parse_range(header, size):
     return start, end
 
 
-def host_allowed(header):
-    """Schutz vor DNS-Rebinding: nur IP-Adressen und eigene Rechnernamen."""
+def host_allowed(header, extra=()):
+    """Schutz vor DNS-Rebinding: nur IP-Adressen, eigene und freigegebene Namen."""
     try:
         host = urlsplit("//" + (header or "")).hostname or ""
     except ValueError:
         return False
     own = socket.gethostname().lower()
-    if host in {"localhost", own, own.split(".")[0] + ".local"}:
+    if host in {"localhost", own, own.split(".")[0] + ".local"} or host in extra:
         return True
     try:
         ipaddress.ip_address(host)
@@ -167,6 +167,7 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 60
     library = None
+    hosts = frozenset()  # zusätzlich erlaubte Rechnernamen
 
     def log_message(self, *args):
         pass
@@ -187,7 +188,7 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(status, json.dumps(data).encode(), "application/json")
 
     def do_GET(self):
-        if not host_allowed(self.headers.get("Host")):
+        if not host_allowed(self.headers.get("Host"), self.hosts):
             return self.reply(403, b"Host nicht erlaubt")
         path = urlsplit(self.path).path
         if path in STATIC:
@@ -249,7 +250,7 @@ class Handler(BaseHTTPRequestHandler):
         # Der JSON-Typ verhindert, dass fremde Webseiten Likes absenden können.
         is_json = self.headers.get_content_type() == "application/json"
         length = self.headers.get("Content-Length", "")
-        if (not host_allowed(self.headers.get("Host")) or not is_json
+        if (not host_allowed(self.headers.get("Host"), self.hosts) or not is_json
                 or not length.isdigit() or int(length) > 4096):
             self.close_connection = True
             return self.reply(400, b"Ungueltige Anfrage")
@@ -299,6 +300,11 @@ def lan_ip():
             return socket.gethostname()
 
 
+def env(name):
+    """Einstellung aus der Umgebung, z. B. CLIPFEED_MODEL (für Container)."""
+    return os.environ.get("CLIPFEED_" + name)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Lokale Videos als vertikaler Feed")
     parser.add_argument("--dir", help="Videoordner (sonst aus config.json oder ./videos)")
@@ -308,16 +314,23 @@ def main():
     parser.add_argument("--model", help="oMLX-Modell für die Analyse, muss Bilder verstehen "
                         "(sonst aus config.json oder automatisch)")
     parser.add_argument("--llm-url", help="Adresse von oMLX (sonst aus config.json oder %s)" % LLM_URL)
+    parser.add_argument("--data", default=env("DATA") or BASE,
+                        help="Ordner für config.json, Likes und Analysen")
+    parser.add_argument("--hosts", default=env("HOSTS") or "",
+                        help="weitere erlaubte Rechnernamen, mit Komma getrennt, z. B. nas.local")
     args = parser.parse_args()
+    data = Path(args.data).expanduser().resolve()
+    Handler.hosts = frozenset(h.strip().lower() for h in args.hosts.split(",") if h.strip())
 
     try:
-        config = json.loads((BASE / "config.json").read_text("utf-8"))
+        config = json.loads((data / "config.json").read_text("utf-8"))
     except FileNotFoundError:
         config = {}
-    folder = args.dir or config.get("video_dir") or BASE / "videos"
-    llm = LLM(args.llm_url or config.get("llm_url"), args.model or config.get("model"),
-              config.get("api_key"))
-    library = Library(folder, BASE / "likes.json", Analyzer(BASE / "analysis.json", llm))
+    folder = args.dir or env("DIR") or config.get("video_dir") or BASE / "videos"
+    llm = LLM(args.llm_url or env("LLM_URL") or config.get("llm_url"),
+              args.model or env("MODEL") or config.get("model"),
+              env("API_KEY") or config.get("api_key"))
+    library = Library(folder, data / "likes.json", Analyzer(data / "analysis.json", llm))
     if not library.root.is_dir():
         sys.exit("Videoordner nicht gefunden: %s" % library.root)
     Handler.library = library
