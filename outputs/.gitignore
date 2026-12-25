@@ -1,6 +1,7 @@
 config.json
 analysis.json
 thumbs/
+sheets/
 likes.json
 *.tmp
 videos/

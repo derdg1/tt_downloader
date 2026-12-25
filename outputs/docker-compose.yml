@@ -18,7 +18,7 @@ services:
       - data:/data
     environment:
       CLIPFEED_HOSTS: "${HOSTS:-}"
-      CLIPFEED_LLM_URL: "${LLM_URL:-http://host.docker.internal:8000/v1}"
+      CLIPFEED_LLM_URL: "${LLM_URL:-}"  # leer: Analyse auf dem iPhone
       CLIPFEED_MODEL: "${MODEL:-}"
       CLIPFEED_API_KEY: "${API_KEY:-}"
     extra_hosts:

@@ -33,39 +33,34 @@ Die Lupe öffnet die Übersicht mit Suche und Ordnerfilter. Ein Tipp auf den Aut
 
 ## Videos mit lokaler KI zusammenfassen
 
-Voraussetzung ist [oMLX](https://github.com/jundot/omlx) auf einem Mac mit Apple-Chip, gestartet und
-mit einem geladenen Modell, das **Bilder versteht** (z. B. aus den Reihen Qwen-VL, Qwen3.5 oder Gemma 3).
+Die Zusammenfassung schreibt die App **Locally** auf dem iPhone. Der Server, z. B. ein NUC, bereitet die
+Videos vor: Er setzt sechs Standbilder zu einem Bild zusammen und schreibt mit Whisper Gesprochenes mit.
+Ein Kurzbefehl holt beides ab, lässt Locally antworten und schickt das Ergebnis zurück. Danach sehen es alle
+Geräte, und die Suche findet Videos auch nach ihrem Inhalt.
 
-```bash
-./setup.sh --ki            # einmalig: ffmpeg, Spracherkennung (rund 0,5 GB), Prüfung von oMLX
-./start.sh
-```
+Im Container ist alles Nötige enthalten. Ohne Container richtet `./setup.sh --ki` ffmpeg und Whisper ein.
 
-Der Knopf „Inhalt“ zeigt Zusammenfassung, Schlagwörter und den gesprochenen Text eines Videos.
-„Alle analysieren“ in der Übersicht (Lupe) arbeitet alle noch offenen Videos nacheinander ab.
-Danach findet die Suche Videos auch nach ihrem Inhalt.
+**Kurzbefehl einmalig anlegen** (Name genau `Clipfeed`; je nach iOS-Version heißen Felder etwas anders):
 
-So läuft die Analyse: ffmpeg entnimmt sechs Standbilder, Whisper schreibt Gesprochenes mit, und das
-Modell in oMLX fasst beides zusammen. Internet braucht nur die Einrichtung; die Videos verlassen den
-Rechner nicht.
+1. „Inhalte von URL abrufen“: Variable *Kurzbefehleingabe*, direkt dahinter `/prompt`
+2. „Inhalte von URL abrufen“: *Kurzbefehleingabe*, dahinter `/bild.jpg`
+3. Aktion von Locally: als Text das Ergebnis aus 1, als Bild das Ergebnis aus 2
+4. „Inhalte von URL abrufen“: *Kurzbefehleingabe*, dahinter `/ergebnis`, Methode POST, Anfrage als JSON,
+   Textfeld mit dem Schlüssel `text` und der Antwort von Locally als Wert
 
-Einstellungen in `config.json`, alle optional:
+Das Modell in Locally muss Bilder verstehen. Hat die Aktion kein Bildfeld, entfällt Schritt 2, und in
+Schritt 1 steht `/prompt-ohne-bild`. Dann beruht die Zusammenfassung nur auf Titel und Gesprochenem.
 
-```json
-{
-  "video_dir": "/pfad/zu/videos",
-  "model": "Name des Modells in oMLX",
-  "api_key": "nur falls in oMLX eingestellt",
-  "llm_url": "http://127.0.0.1:8000/v1"
-}
-```
+**Benutzen:** Knopf „Inhalt“ → „Video vorbereiten“ → „Mit Locally zusammenfassen“. „Alle vorbereiten“ in der
+Übersicht (Lupe) erledigt den ersten Schritt für alle Videos im Voraus. Die Zusammenfassung selbst startest du
+pro Video; das iPhone muss dabei entsperrt sein und den Server im WLAN erreichen.
 
-- **Modellwahl:** Ohne `model` nimmt Clipfeed das erste Modell, dessen Name auf Bildverständnis
-  hindeutet. Trage bei `model` kein reines Textmodell ein: Es könnte Inhalte erfinden.
-- **Grenzen:** Das Modell sieht nur sechs Bilder und höchstens die ersten 6000 Zeichen des Gesprochenen.
-  Bei langen Videos fehlt daher Inhalt, und Fehler sind möglich.
-- Ohne Whisper funktioniert die Analyse auch, dann nur anhand der Bilder.
-- Andere lokale Server mit OpenAI-kompatibler Schnittstelle gehen über `llm_url` ebenso.
+**Stattdessen oMLX auf einem Mac:** In `config.json` `"llm_url": "http://127.0.0.1:8000/v1"` eintragen (im
+Portainer-Stack `LLM_URL`). Dann analysiert der Server alle Videos ohne iPhone. Optional sind `"model"` (muss
+Bilder verstehen, sonst drohen erfundene Inhalte) und `"api_key"`.
+
+**Grenzen:** Das Modell sieht nur sechs Bilder und höchstens die ersten 6000 Zeichen des Gesprochenen. Bei langen
+Videos fehlt daher Inhalt, und Fehler sind möglich.
 
 ## Als Container mit Portainer
 
@@ -87,7 +82,7 @@ Darunter bei „Environment variables“ eintragen:
 | `VIDEO_DIR` | **Pflicht:** Videoordner auf dem Docker-Rechner, z. B. `/volume1/videos` |
 | `PORT` | Port, Standard `8090`: `http://IP-DES-RECHNERS:8090` |
 | `HOSTS` | Rechnernamen, über die du die Seite öffnest, z. B. `nas.local`. Bei IP-Adressen nicht nötig |
-| `LLM_URL` | Adresse von oMLX, z. B. `http://192.168.1.20:8000/v1`. Standard ist der Docker-Rechner selbst |
+| `LLM_URL` | leer lassen für die Analyse auf dem iPhone. Nur für oMLX setzen, z. B. `http://192.168.1.20:8000/v1` |
 | `MODEL`, `API_KEY` | wie `model` und `api_key` in `config.json` |
 
 Zuerst muss das Image öffentlich sein: GitHub → Profil → Packages → `tt_downloader` → Package settings →
@@ -116,7 +111,7 @@ GitHub unter Settings → Secrets and variables → Actions als `PORTAINER_WEBHO
 ihn nach jedem neuen Image auf. Dazu muss Portainer aus dem Internet erreichbar sein. Sonst in Portainer beim
 Stack „Pull and redeploy“ mit „Re-pull image“ nutzen.
 
-- oMLX läuft nicht im Container, sondern weiter auf dem Mac, und muss dort Anfragen aus dem Netz annehmen.
+- Falls du oMLX nutzt: Es läuft weiter auf dem Mac und muss dort Anfragen aus dem Netz annehmen.
 - Der Container läuft als Benutzer 1000 und braucht Leserechte auf den Videos. Er kann sie nicht verändern.
 - Likes, Analysen und das Whisper-Modell (rund 0,5 GB, geladen bei der ersten Analyse) liegen im Volume `data`.
 - Es gibt kein Passwort. Gib den Port nicht ins Internet frei.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Einrichtung ohne Rückfragen:  ./setup.sh [--ki] [VIDEOORDNER]
-#   --ki   richtet zusätzlich die lokale Videoanalyse ein (ffmpeg, Whisper, Prüfung von oMLX)
+#   --ki   richtet zusätzlich die lokale Videoanalyse ein (ffmpeg, Whisper)
 set -euo pipefail
 start_dir="$PWD"
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -68,6 +68,8 @@ import json, analyzer
 with open("config.json", encoding="utf-8") as f:
     config = json.load(f)
 try:
+    if not config.get("llm_url"):
+        raise SystemExit  # Analyse auf dem iPhone, siehe README
     llm = analyzer.LLM(config.get("llm_url"), config.get("model"), config.get("api_key"))
     print("oMLX gefunden, Modell für die Analyse:", llm.pick_model())
 except analyzer.AnalysisError as error:

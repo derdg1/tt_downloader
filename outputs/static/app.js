@@ -8,6 +8,7 @@ const store = {
 };
 
 let root = "";
+let phone = true;       // Zusammenfassung macht das iPhone, nicht der Server
 let videos = [];        // alle Videos, neueste zuerst
 let mix = [];           // zufällige Reihenfolge für "Für dich"
 let list = [];          // aktuell angezeigte Videos
@@ -466,6 +467,8 @@ let jobs = { current: null, waiting: [], next: 0 };
 let lastError = "";
 const errors = new Map();        // Video-ID -> Fehlermeldung
 let pollTimer = 0;
+let expecting = 0;               // bis wann eine Antwort vom iPhone erwartet wird
+let helpOpen = false;
 
 function openSheet() {
   $("#sheet").hidden = false;
@@ -497,22 +500,57 @@ function paintSheet() {
     nodes.push(el("p", "dim", "Erstellt mit " + analysis.model + ", kann Fehler enthalten."
       + (analysis.transcript === null ? " Nur anhand der Bilder: Die Spracherkennung ist nicht eingerichtet." : "")));
   } else if (!running && !waiting && !errors.has(item.id)) {
-    nodes.push(el("p", "", "Noch nicht analysiert. Die Analyse läuft komplett auf dem Rechner, auf dem Clipfeed gestartet ist."));
+    nodes.push(el("p", "", !phone ? "Noch nicht analysiert. Die Analyse läuft komplett auf deinen eigenen Geräten."
+      : item.ready ? "Vorbereitet. Dein iPhone kann das Video jetzt mit Locally zusammenfassen."
+        : "Noch nicht vorbereitet. Der Server schreibt zuerst Gesprochenes mit, danach fasst dein iPhone zusammen."));
   }
-  if (running) nodes.push(el("p", "dim", "Wird gerade analysiert. Das kann ein paar Minuten dauern."));
-  else if (waiting) nodes.push(el("p", "dim", "Wartet auf die Analyse."));
+  if (running) nodes.push(el("p", "dim", (phone ? "Wird gerade vorbereitet." : "Wird gerade analysiert.") + " Das kann ein paar Minuten dauern."));
+  else if (waiting) nodes.push(el("p", "dim", phone ? "Wartet auf die Vorbereitung." : "Wartet auf die Analyse."));
   else if (errors.has(item.id)) nodes.push(el("p", "problem", errors.get(item.id)));
+  const handOver = phone && item.ready;
+  if (handOver) nodes.push(shortcutHelp());
   $("#sheet-body").replaceChildren(...nodes);
   $("#analyze").hidden = running || waiting;
-  $("#analyze").textContent = analysis ? "Neu analysieren" : "Video analysieren";
+  $("#analyze").textContent = handOver ? (analysis ? "Neu mit Locally zusammenfassen" : "Mit Locally zusammenfassen")
+    : phone ? "Video vorbereiten" : analysis ? "Neu analysieren" : "Video analysieren";
+}
+
+/* Der Kurzbefehl bekommt die Adresse des Videos als Text und erledigt den Rest. */
+const SHORTCUT = "Clipfeed";
+function handToPhone(item) {
+  errors.delete(item.id);
+  helpOpen = false;
+  paintSheet();
+  $("#sheet").scrollTop = 0;
+  expecting = Date.now() + 10 * 60 * 1000;
+  location.href = "shortcuts://run-shortcut?name=" + SHORTCUT + "&input=text&text="
+    + encodeURIComponent(location.origin + "/api/phone/" + item.id);
+  poll();
+}
+function shortcutHelp() {
+  const details = el("details");
+  const steps = el("ol");
+  for (const text of [
+    "Kurzbefehle-App öffnen, neuen Kurzbefehl anlegen und genau „" + SHORTCUT + "“ nennen.",
+    "Aktion „Inhalte von URL abrufen“ hinzufügen. Als URL die Variable „Kurzbefehleingabe“ einsetzen und direkt dahinter /prompt tippen.",
+    "Noch einmal „Inhalte von URL abrufen“: Kurzbefehleingabe, dahinter /bild.jpg",
+    "Aktion von Locally hinzufügen. Als Text das Ergebnis aus Schritt 2, als Bild das Ergebnis aus Schritt 3 wählen. In Locally muss ein Modell geladen sein, das Bilder versteht.",
+    "Noch einmal „Inhalte von URL abrufen“: Kurzbefehleingabe, dahinter /ergebnis. Methode POST, Anfrage als JSON, ein Textfeld mit dem Schlüssel text und der Antwort von Locally als Wert.",
+    "Hat die Locally-Aktion kein Bildfeld: Schritt 3 weglassen und in Schritt 2 /prompt-ohne-bild tippen. Dann zählt nur Gesprochenes.",
+  ]) steps.append(el("li", "", text));
+  details.append(el("summary", "", "Kurzbefehl einmalig einrichten"), steps);
+  details.open = helpOpen;
+  details.addEventListener("toggle", () => { helpOpen = details.open; });
+  return details;
 }
 
 function paintJobs() {
   const open = jobs.waiting.length + (jobs.current ? 1 : 0);
-  const missing = videos.filter((v) => !v.analysis).length;
-  $("#ai-status").textContent = open ? "Analyse läuft, noch " + open
-    : lastError || (missing ? missing + " noch nicht analysiert" : "Alle Videos analysiert");
-  $("#analyze-all").textContent = jobs.waiting.length ? "Anhalten" : "Alle analysieren";
+  const missing = videos.filter((v) => !(phone ? v.ready : v.analysis)).length;
+  $("#ai-status").textContent = open ? (phone ? "Vorbereitung" : "Analyse") + " läuft, noch " + open
+    : lastError || (phone ? (missing ? missing + " nicht vorbereitet" : "Alle fürs iPhone vorbereitet")
+      : missing ? missing + " noch nicht analysiert" : "Alle Videos analysiert");
+  $("#analyze-all").textContent = jobs.waiting.length ? "Anhalten" : phone ? "Alle vorbereiten" : "Alle analysieren";
   $("#analyze-all").hidden = jobs.waiting.length ? false : Boolean(open) || !missing;
 }
 
@@ -541,7 +579,11 @@ async function poll() {
     jobs = await response.json();
     for (const event of jobs.events) {
       const item = videos.find((v) => v.id === event.id);
-      if (item && event.analysis) item.analysis = event.analysis;
+      if (item && event.ready) item.ready = true;
+      if (item && event.analysis) {
+        item.analysis = event.analysis;
+        expecting = 0;
+      }
       if (event.error) {
         errors.set(event.id, event.error);
         lastError = event.error;
@@ -558,11 +600,14 @@ async function poll() {
   }
   paintJobs();
   clearTimeout(pollTimer);
-  if (jobs.current || jobs.waiting.length) pollTimer = setTimeout(poll, 2000);
+  if (jobs.current || jobs.waiting.length || Date.now() < expecting) pollTimer = setTimeout(poll, 2000);
 }
 
 $("#close-sheet").addEventListener("click", closeSheet);
-$("#analyze").addEventListener("click", () => analyze({ id: list[current].id }));
+$("#analyze").addEventListener("click", () => {
+  const item = list[current];
+  if (phone && item.ready) handToPhone(item); else analyze({ id: item.id });
+});
 $("#analyze-all").addEventListener("click", () =>
   analyze(jobs.waiting.length ? { cancel: true } : { all: true }));
 
@@ -572,7 +617,7 @@ async function load() {
   try {
     const response = await fetch("/api/videos");
     if (!response.ok) throw new Error(response.status);
-    ({ root, videos } = await response.json());
+    ({ root, phone, videos } = await response.json());
   } catch {
     if (videos.length) return;
     empty.hidden = false;
@@ -602,6 +647,8 @@ $("#query").addEventListener("input", () => {
 $("#rescan").addEventListener("click", load);
 empty.querySelector("button").addEventListener("click", load);
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) active()?.pause(); else play();
+  if (document.hidden) return active()?.pause();
+  play();
+  if (expecting) poll();  // zurück aus der Kurzbefehle-App
 });
 load();

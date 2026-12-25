@@ -71,6 +71,8 @@ header .icon { position: absolute; right: 8px; top: calc(env(safe-area-inset-top
 #sheet .dim { color: var(--dim); font-size: 14px; }
 #sheet .problem { color: #ff9c85; }
 #sheet summary { min-height: 40px; cursor: pointer; font-weight: 600; }
+#sheet ol { margin: 0 0 12px; padding-left: 22px; font-size: 15px; }
+#sheet li { margin-bottom: 8px; }
 .tags { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .tags button { min-height: 36px; padding: 0 12px; border-radius: 18px; border: 1px solid var(--line); background: #211f27; font-size: 14px; }
 
