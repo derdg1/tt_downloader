@@ -5,7 +5,7 @@ services:
     pull_policy: always
     restart: unless-stopped
     ports:
-      - "${PORT:-8080}:8080"
+      - "${PORT:-8090}:8080"
     volumes:
       - type: bind
         source: "${VIDEO_DIR:?Bitte VIDEO_DIR auf deinen Videoordner setzen}"
