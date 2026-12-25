@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -157,6 +158,16 @@ class AnalyzerTest(unittest.TestCase):
         mtime = self.video.stat().st_mtime
         self.assertEqual(self.analyzer().get("k", mtime), event["analysis"])
         self.assertIsNone(self.analyzer().get("k", mtime + 1))
+
+    def test_thumbnail_is_cached(self):
+        thumbs = server.Thumbnails(self.base / "thumbs")
+        data = thumbs.get("k", self.video)
+        self.assertEqual(data[:2], b"\xff\xd8")
+        with unittest.mock.patch.object(server, "thumbnail", side_effect=AssertionError):
+            self.assertEqual(thumbs.get("k", self.video), data)
+        bad = self.base / "bad.mp4"
+        bad.write_text("kaputt")
+        self.assertIsNone(thumbs.get("b", bad))
 
     def test_bad_file_does_not_stop_queue(self):
         bad = self.base / "bad.mp4"

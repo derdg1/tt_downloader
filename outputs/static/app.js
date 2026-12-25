@@ -11,7 +11,9 @@ let root = "";
 let videos = [];        // alle Videos, neueste zuerst
 let mix = [];           // zufällige Reihenfolge für "Für dich"
 let list = [];          // aktuell angezeigte Videos
-let slides = [];
+let slides = [];         // wächst mit, siehe grow()
+let height = 0;          // Höhe einer Seite, damit Scrollen kein Layout erzwingt
+const filled = new Set(); // Seiten mit Inhalt
 let current = -1;
 let tab = store.get("tab") || "mix";
 let folder = null;      // null = alle Ordner
@@ -26,6 +28,9 @@ const pool = [0, 1, 2].map(() => {
   const video = document.createElement("video");
   video.playsInline = true;
   video.preload = "auto";
+  video.addEventListener("timeupdate", () => { if (video === active()) paintSeek(); });
+  // Nachbarn erst laden, wenn das aktuelle Video läuft: Es bekommt die ganze Leitung.
+  video.addEventListener("playing", () => { if (video === active()) prepareSoon(150); });
   video.addEventListener("ended", () => { if (auto && video === active()) go(1); });
   video.addEventListener("error", () => {
     if (video.hasAttribute("src")) showError(video.closest(".slide"));
@@ -64,13 +69,30 @@ function show(items, start = 0) {
   pool.forEach(release);
   list = items;
   current = -1;
-  slides = items.map(() => el("article", "slide"));
-  feed.replaceChildren(...slides);
+  slides = [];
+  filled.clear();
+  clearTimeout(prepareTimer);
+  feed.replaceChildren();
+  grow(start);
   empty.hidden = items.length > 0;
   seek.hidden = !items.length;
   if (!items.length) { closeSheet(); return showEmpty(); }
-  feed.scrollTop = start * feed.clientHeight;
+  height = feed.clientHeight;
+  feed.scrollTop = start * height;
   activate(start);
+}
+
+/* Nur so viele Seiten anlegen, wie bald gebraucht werden. */
+function grow(index) {
+  const end = Math.min(list.length, index + 30);
+  if (slides.length >= Math.min(list.length, index + 10)) return;
+  const added = [];
+  while (slides.length < end) {
+    const slide = el("article", "slide");
+    slides.push(slide);
+    added.push(slide);
+  }
+  feed.append(...added);
 }
 
 function showEmpty() {
@@ -102,7 +124,8 @@ function release(video) {
 
 function fill(index) {
   const slide = slides[index], item = list[index];
-  if (slide.childElementCount) return;
+  if (filled.has(index)) return;
+  filled.add(index);
   const caption = el("div", "caption");
   const author = el("button", "author", item.author);
   author.addEventListener("click", () => openBrowse(item.folder));
@@ -141,40 +164,65 @@ function paintRail(index) {
   paint("auto", "next", "Auto", auto, "Automatisch weiter");
   paint("sound", muted ? "mute" : "sound", muted ? "Stumm" : "Ton", null, muted ? "Ton einschalten" : "Stummschalten");
 }
-const paintAll = () => slides.forEach((s, i) => { if (s.childElementCount) paintRail(i); });
+const paintAll = () => filled.forEach(paintRail);
 
+const thumbUrl = (item) => "/thumb/" + item.id + "?v=" + item.mtime;
+
+function attach(index) {
+  const video = pool[index % 3];
+  if (video.parentElement !== slides[index]) {
+    video.poster = thumbUrl(list[index]);
+    video.src = "/media/" + list[index].id + "?v=" + list[index].mtime;
+    slides[index].prepend(video);
+  }
+  if (video.muted !== muted) video.muted = muted;
+  video.loop = !auto;
+}
+
+/* Läuft mitten im Wischen: nur das Nötigste. Der Rest folgt in prepare(). */
 function activate(index) {
   if (index === current || !slides[index]) return;
+  active()?.pause();
+  slides[current]?.classList.remove("paused");
   current = index;
   userPaused = false;
   setFast(false);
-  const near = [index, index + 1, index - 1].filter((i) => slides[i]);
-  slides.forEach((slide, i) => {
-    slide.inert = i !== index;
-    slide.classList.remove("paused");
-    if (!near.includes(i) && slide.childElementCount) {
-      const video = slide.querySelector("video");
-      if (video) release(video);
-      slide.replaceChildren();
-    }
-  });
-  for (const i of near) {
-    fill(i);
-    const video = pool[i % 3];
-    if (video.parentElement !== slides[i]) {
-      video.src = "/media/" + list[i].id;
-      slides[i].prepend(video);
-    }
-    video.muted = muted;
-    video.loop = !auto;
-    if (i !== index) {
-      video.pause();
-      if (video.currentTime) video.currentTime = 0;
-    }
-  }
+  fill(index);
+  attach(index);
+  slides[index].inert = false;
   paintSeek();
   paintSheet();
   play();
+  prepareSoon(1500);  // falls das Video nicht anläuft
+}
+
+let prepareTimer = 0;
+let lastScroll = 0;
+function prepareSoon(delay) {
+  clearTimeout(prepareTimer);
+  prepareTimer = setTimeout(prepare, delay);
+}
+/* Aufräumen und Nachbarn vorbereiten, sobald der Feed ruht. */
+function prepare() {
+  if (current < 0) return;
+  if (performance.now() - lastScroll < 120) return prepareSoon(120);
+  grow(current);
+  const near = [current, current + 1, current - 1].filter((i) => slides[i]);
+  for (const i of [...filled]) {
+    if (near.includes(i)) continue;
+    const video = slides[i].querySelector("video");
+    if (video) release(video);
+    slides[i].replaceChildren();
+    filled.delete(i);
+  }
+  for (const i of near) {
+    if (i === current) continue;
+    fill(i);
+    attach(i);
+    slides[i].inert = true;
+    const video = pool[i % 3];
+    if (video.currentTime) video.currentTime = 0;
+  }
 }
 
 async function play() {
@@ -210,11 +258,13 @@ function go(step) {
 }
 
 feed.addEventListener("scroll", () => {
-  if (!browse.hidden || !feed.clientHeight) return;
-  activate(Math.round(feed.scrollTop / feed.clientHeight));
+  lastScroll = performance.now();
+  if (browse.hidden && height) activate(Math.round(feed.scrollTop / height));
 }, { passive: true });
 new ResizeObserver(() => {
-  if (current >= 0) feed.scrollTop = current * feed.clientHeight;
+  if (feed.clientHeight === height) return;
+  height = feed.clientHeight;
+  if (current >= 0) feed.scrollTop = current * height;
 }).observe(feed);
 
 /* ---------- Aktionen ---------- */
@@ -258,6 +308,7 @@ function toggleAuto() {
   paintAll();
 }
 function setFast(on) {
+  if ($("#speed").hidden === !on) return;
   pool.forEach((video) => { video.playbackRate = on ? 2 : 1; });
   $("#speed").hidden = !on;
 }
@@ -328,11 +379,11 @@ function paintSeek() {
   if (!seeking) seek.value = Number.isFinite(share) ? share * 1000 : 0;
   seek.style.setProperty("--p", seek.value / 10 + "%");
 }
-(function tick() { paintSeek(); requestAnimationFrame(tick); })();
 seek.addEventListener("input", () => {
   seeking = true;
   const video = active();
   if (video && Number.isFinite(video.duration)) video.currentTime = seek.value / 1000 * video.duration;
+  paintSeek();
 });
 for (const type of ["change", "pointerup", "pointercancel", "blur"]) {
   seek.addEventListener(type, () => { seeking = false; });
@@ -340,22 +391,36 @@ for (const type of ["change", "pointerup", "pointercancel", "blur"]) {
 
 /* ---------- Durchsuchen ---------- */
 
-const thumbs = new IntersectionObserver((entries) => {
-  for (const { target, isIntersecting } of entries) {
-    const video = target.querySelector("video");
-    if (isIntersecting && !video) {
-      const thumb = el("video");
-      thumb.muted = true;
-      thumb.playsInline = true;
-      thumb.preload = "metadata";
-      thumb.tabIndex = -1;
-      thumb.src = "/media/" + target.dataset.id + "#t=0.5";
-      target.prepend(thumb);
-    } else if (!isIntersecting && video) {
-      release(video);
-    }
-  }
-}, { root: browse, rootMargin: "200px" });
+const PAGE = 60;
+let found = [];
+/* Kacheln portionsweise anlegen, sobald das Ende der Liste näher kommt. */
+const more = new IntersectionObserver((entries) => {
+  if (entries.some((entry) => entry.isIntersecting)) addTiles();
+}, { root: browse, rootMargin: "800px" });
+
+function addTiles() {
+  const grid = $("#grid");
+  const start = grid.childElementCount;
+  const source = found;
+  grid.append(...source.slice(start, start + PAGE).map((item, offset) => {
+    const tile = el("button", "tile");
+    const image = el("img");
+    image.loading = "lazy";
+    image.decoding = "async";
+    image.alt = "";
+    image.addEventListener("error", () => image.remove());
+    image.src = thumbUrl(item);
+    tile.append(image, el("span", "", item.title));
+    tile.addEventListener("click", () => {
+      closeBrowse();
+      markTab(null);
+      show(source, start + offset);
+    });
+    return tile;
+  }));
+  more.disconnect();
+  if (grid.childElementCount < source.length) more.observe(grid.lastElementChild);
+}
 
 function openBrowse(selected = null, query = "") {
   folder = selected;
@@ -369,8 +434,7 @@ function openBrowse(selected = null, query = "") {
 function closeBrowse() {
   browse.hidden = true;
   $("#stage").inert = false;
-  thumbs.disconnect();
-  $("#grid").querySelectorAll("video").forEach(release);
+  more.disconnect();
   $("#grid").replaceChildren();
   play();
 }
@@ -385,27 +449,15 @@ function paintBrowse() {
     return chip;
   }));
   const words = $("#query").value.toLowerCase().split(/\s+/).filter(Boolean);
-  const found = videos.filter((v) => {
+  found = videos.filter((v) => {
     const haystack = (v.title + " " + v.author + " " + v.folder + " " + (v.analysis
       ? [v.analysis.summary, ...v.analysis.tags, v.analysis.transcript].join(" ") : "")).toLowerCase();
     return (folder === null || v.folder === folder) && words.every((w) => haystack.includes(w));
   });
   $("#count").textContent = found.length === 1 ? "1 Video" : found.length + " Videos";
   paintJobs();
-  thumbs.disconnect();
-  $("#grid").querySelectorAll("video").forEach(release);
-  $("#grid").replaceChildren(...found.map((item, index) => {
-    const tile = el("button", "tile");
-    tile.dataset.id = item.id;
-    tile.append(el("span", "", item.title));
-    tile.addEventListener("click", () => {
-      closeBrowse();
-      markTab(null);
-      show(found, index);
-    });
-    thumbs.observe(tile);
-    return tile;
-  }));
+  $("#grid").replaceChildren();
+  addTiles();
 }
 
 /* ---------- Lokale KI-Analyse ---------- */
@@ -542,7 +594,11 @@ $("#tabs").addEventListener("click", (event) => {
 });
 $("#open-browse").addEventListener("click", () => openBrowse());
 $("#close-browse").addEventListener("click", closeBrowse);
-$("#query").addEventListener("input", paintBrowse);
+let queryTimer = 0;
+$("#query").addEventListener("input", () => {
+  clearTimeout(queryTimer);
+  queryTimer = setTimeout(() => { if (!browse.hidden) paintBrowse(); }, 150);
+});
 $("#rescan").addEventListener("click", load);
 empty.querySelector("button").addEventListener("click", load);
 document.addEventListener("visibilitychange", () => {

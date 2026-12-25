@@ -4,6 +4,7 @@
 Benötigt nur die Python-Standardbibliothek (ab 3.8).
 """
 import argparse
+import gzip
 import hashlib
 import ipaddress
 import json
@@ -16,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from analyzer import LLM, LLM_URL, Analyzer, save_json
+from analyzer import LLM, LLM_URL, AnalysisError, Analyzer, save_json, thumbnail
 
 BASE = Path(__file__).resolve().parent
 STATIC = {
@@ -34,7 +35,6 @@ VIDEO_TYPES = {
     ".mkv": "video/x-matroska",
     ".ogv": "video/ogg",
 }
-CHUNK = 256 * 1024
 
 
 def text(value):
@@ -53,11 +53,50 @@ def read_sidecar(video):
     return title, text(data.get("uploader")) or text(data.get("channel"))
 
 
+class Thumbnails:
+    """Vorschaubilder einmal mit ffmpeg erzeugen und im Datenordner behalten."""
+
+    def __init__(self, folder):
+        self.folder = Path(folder)
+        self.slots = threading.Semaphore(2)  # den Rechner nicht überlasten
+        self.lock = threading.Lock()
+        self.busy = {}
+        self.failed = set()
+
+    def get(self, key, path):
+        """JPEG-Daten oder None, wenn sich kein Bild erzeugen lässt."""
+        name = "%s-%d.jpg" % (key, path.stat().st_mtime_ns)
+        target = self.folder / name
+        with self.lock:
+            own = self.busy.setdefault(name, threading.Lock())
+        with own:
+            try:
+                return target.read_bytes()
+            except FileNotFoundError:
+                if name in self.failed:
+                    return None
+            try:
+                with self.slots:
+                    data = thumbnail(path)
+            except AnalysisError:
+                data = None
+            if not data:
+                self.failed.add(name)
+                return None
+            self.folder.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_suffix(".tmp")
+            tmp.write_bytes(data)
+            tmp.replace(target)
+            return data
+
+
 class Library:
-    def __init__(self, root, likes_file, analyzer):
+    def __init__(self, root, likes_file, analyzer, thumbs=None):
         self.root = Path(root).expanduser().resolve()
         self.likes_file = Path(likes_file)
         self.analyzer = analyzer
+        self.thumbs = thumbs or Thumbnails(self.likes_file.parent / "thumbs")
+        self.sidecars = {}  # Pfad -> (Änderungszeit, Titel, Autor)
         self.lock = threading.Lock()
         self.files = {}
         try:
@@ -69,6 +108,7 @@ class Library:
         files, videos = {}, []
         for folder, dirs, names in os.walk(self.root):
             dirs[:] = [d for d in dirs if not d.startswith(".")]
+            present = set(names)
             for name in names:
                 path = Path(folder, name)
                 if name.startswith(".") or path.suffix.lower() not in VIDEO_TYPES:
@@ -79,7 +119,7 @@ class Library:
                     continue  # gerade gelöscht oder defekter Link
                 rel = path.relative_to(self.root)
                 key = hashlib.sha1(os.fsencode(rel.as_posix())).hexdigest()[:16]
-                title, author = read_sidecar(path)
+                title, author = self.sidecar(path) if path.stem + ".info.json" in present else ("", "")
                 parent = "" if rel.parent == Path(".") else rel.parent.as_posix()
                 title = printable(title or path.stem)
                 files[key] = (path, title)
@@ -97,6 +137,27 @@ class Library:
             for video in videos:
                 video["liked"] = video["id"] in self.likes
         return videos
+
+    def sidecar(self, video):
+        """Wie read_sidecar, liest unveränderte Dateien aber nicht erneut."""
+        try:
+            mtime = video.with_suffix(".info.json").stat().st_mtime_ns
+        except OSError:
+            return "", ""
+        known = self.sidecars.get(video)
+        if not known or known[0] != mtime:
+            known = self.sidecars[video] = (mtime, *read_sidecar(video))
+        return known[1:]
+
+    def warm_up(self):
+        """Vorschaubilder im Hintergrund erzeugen, neueste zuerst."""
+        with self.lock:
+            files = list(self.files.items())
+        for key, (path, _) in files:
+            try:
+                self.thumbs.get(key, path)
+            except OSError:
+                continue
 
     def path(self, key):
         with self.lock:
@@ -166,17 +227,23 @@ def host_allowed(header, extra=()):
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 60
+    disable_nagle_algorithm = True  # sonst warten Antworten bis zu 40 ms
     library = None
     hosts = frozenset()  # zusätzlich erlaubte Rechnernamen
 
     def log_message(self, *args):
         pass
 
-    def reply(self, status, body=b"", ctype="text/plain; charset=utf-8", **headers):
+    def reply(self, status, body=b"", ctype="text/plain; charset=utf-8",
+              cache="no-cache", **headers):
+        if (len(body) > 1000 and not ctype.startswith("image/jpeg")
+                and "gzip" in self.headers.get("Accept-Encoding", "")):
+            body = gzip.compress(body, 5)
+            headers["Content_Encoding"] = "gzip"
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
         for name, value in headers.items():
             self.send_header(name.replace("_", "-"), value)
@@ -202,15 +269,25 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(self.library.analyzer.status(int(since) if since.isdecimal() else 0))
         if path.startswith("/media/"):
             return self.media(path[len("/media/"):])
+        if path.startswith("/thumb/"):
+            return self.thumb(path[len("/thumb/"):])
         self.reply(404, b"Nicht gefunden")
 
     do_HEAD = do_GET
 
+    def thumb(self, key):
+        path = self.library.path(key)
+        try:
+            data = self.library.thumbs.get(key, path) if path else None
+        except OSError:
+            data = None
+        if data is None:
+            return self.reply(404, b"Kein Vorschaubild")
+        # Die Adresse enthält die Änderungszeit, das Bild darf also lange im Cache bleiben.
+        self.reply(200, data, "image/jpeg", "private, max-age=31536000, immutable")
+
     def media(self, key):
         path = self.library.path(key)
-        if path is None and not self.library.files:
-            self.library.scan()  # Server neu gestartet, Seite noch offen
-            path = self.library.path(key)
         try:
             file = open(path, "rb") if path else None
         except OSError:
@@ -227,22 +304,18 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(206 if span else 200)
             self.send_header("Content-Type", VIDEO_TYPES[path.suffix.lower()])
             self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", "private, max-age=86400")
             self.send_header("Content-Length", str(end - start + 1))
             if span:
                 self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
             self.end_headers()
             if self.command == "HEAD":
                 return
-            file.seek(start)
-            left = end - start + 1
+            count = end - start + 1
             try:
-                while left:
-                    data = file.read(min(CHUNK, left))
-                    if not data:
-                        self.close_connection = True
-                        break
-                    self.wfile.write(data)
-                    left -= len(data)
+                # Kopiert direkt im Kernel, ohne Umweg über Python
+                if count and self.connection.sendfile(file, start, count) < count:
+                    self.close_connection = True
             except OSError:
                 self.close_connection = True  # Browser hat weitergewischt
 
@@ -346,6 +419,7 @@ def main():
         print("Am Handy:    http://%s:%d  (jeder im selben Netz hat Zugriff)"
               % (lan_ip(), args.port))
     print("Beenden mit Strg+C", flush=True)
+    threading.Thread(target=library.warm_up, daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

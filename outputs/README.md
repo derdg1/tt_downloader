@@ -127,6 +127,8 @@ Stack „Pull and redeploy“ mit „Re-pull image“ nutzen.
   `.info.json` von yt-dlp, werden Titel und Autor daraus übernommen.
 - Formate: MP4, M4V, MOV, WebM, MKV, OGV. Ob ein Video läuft, hängt vom Codec und Browser ab;
   H.264 in MP4 läuft überall.
+- Mit ffmpeg erzeugt Clipfeed nach dem Start im Hintergrund kleine Vorschaubilder (Ordner `thumbs`).
+  Ohne ffmpeg bleiben die Kacheln der Übersicht leer.
 - Likes stehen in `likes.json`, Analysen in `analysis.json`. Die Videodateien werden nie verändert.
 
 Tests: `python3 -m unittest discover tests`
