@@ -94,6 +94,23 @@ Zuerst muss das Image öffentlich sein: GitHub → Profil → Packages → `tt_d
 Change visibility → Public. Alternativ in Portainer unter Registries `ghcr.io` mit GitHub-Benutzername und
 einem Token mit dem Recht `read:packages` eintragen.
 
+**Videos auf einer externen Festplatte (Linux):** Die Platte braucht einen festen Pfad und muss vor Docker
+eingehängt sein, sonst startet der Container nach einem Neustart nicht.
+
+1. `lsblk -f` zeigt UUID und Dateisystem (`FSTYPE`) der Platte.
+2. Eine Zeile in `/etc/fstab` ergänzen, passend zum Dateisystem:
+
+   ```
+   # ext4
+   UUID=DEINE-UUID  /mnt/ssd  ext4   defaults,nofail,x-systemd.before=docker.service  0 2
+   # exFAT (bei NTFS: ntfs3 statt exfat)
+   UUID=DEINE-UUID  /mnt/ssd  exfat  defaults,nofail,uid=1000,gid=1000,umask=022,x-systemd.before=docker.service  0 0
+   ```
+3. Einhängen und prüfen: `sudo mkdir -p /mnt/ssd && sudo systemctl daemon-reload && sudo mount -a && ls /mnt/ssd`
+4. In Portainer den Ordner auf der Platte eintragen, z. B. `VIDEO_DIR=/mnt/ssd/videos`.
+
+Wurde die Platte im Betrieb ab- und wieder angesteckt, neu einhängen und den Container neu starten.
+
 **Automatisch aktualisieren (optional):** Den Webhook des Stacks oder Containers in Portainer kopieren und in
 GitHub unter Settings → Secrets and variables → Actions als `PORTAINER_WEBHOOK` speichern. Die Pipeline ruft
 ihn nach jedem neuen Image auf. Dazu muss Portainer aus dem Internet erreichbar sein. Sonst in Portainer beim

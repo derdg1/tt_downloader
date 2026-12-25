@@ -7,7 +7,14 @@ services:
     ports:
       - "${PORT:-8080}:8080"
     volumes:
-      - "${VIDEO_DIR:?Bitte VIDEO_DIR auf deinen Videoordner setzen}:/videos:ro"
+      - type: bind
+        source: "${VIDEO_DIR:?Bitte VIDEO_DIR auf deinen Videoordner setzen}"
+        target: /videos
+        read_only: true
+        bind:
+          # Fehlt der Ordner (z. B. externe SSD nicht eingehängt), lieber mit Fehler
+          # abbrechen, statt einen leeren Ordner anzulegen.
+          create_host_path: false
       - data:/data
     environment:
       CLIPFEED_HOSTS: "${HOSTS:-}"
