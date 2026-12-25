@@ -97,7 +97,9 @@ class ServerTest(unittest.TestCase):
         self.assertIsNone(clip()["analysis"])
         base = "/api/phone/" + clip()["id"]
         self.assertIn("Hallo Welt", self.request("GET", base + "/prompt")[1].decode())
-        self.assertIn("nicht sehen", self.request("GET", base + "/prompt-ohne-bild")[1].decode())
+        text = self.request("GET", base + "/prompt-ohne-bild")[1].decode()
+        self.assertIn("nicht sehen", text)
+        self.assertTrue(text.endswith("enthalten:\n"))
         self.assertEqual(self.request("GET", base + "/bild.jpg")[1][:2], b"\xff\xd8")
         send = lambda text, url=base: self.request("POST", url + "/ergebnis", json.dumps({"text": text}),
                                                    **{"Content-Type": "application/json"})[0].status

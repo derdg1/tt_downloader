@@ -1,6 +1,6 @@
 """Videos lokal analysieren: ffmpeg (Bilder) + Whisper (Sprache) + LLM.
 
-Das LLM läuft entweder auf dem iPhone in der Locally-App: Dann bereitet der Server
+Das LLM läuft entweder auf dem iPhone mit Apple Intelligence: Dann bereitet der Server
 die Videos nur vor, und ein Kurzbefehl holt Auftrag und Bild ab und schickt die Antwort
 zurück. Oder es läuft auf einem Server mit OpenAI-kompatibler Schnittstelle wie oMLX.
 """
@@ -21,6 +21,7 @@ NOT_CHAT = re.compile(r"embed|rerank|whisper|ocr|tts", re.I)
 WHISPER_MODEL = "small"
 FRAMES = 6
 MAX_TRANSCRIPT = 6000  # Zeichen, die ans LLM gehen; gespeichert wird alles
+MAX_TRANSCRIPT_PHONE = 4000  # das Modell auf dem iPhone fasst weniger
 
 PROMPT = """{images}
 Dateititel: {title}
@@ -164,7 +165,7 @@ def contact_sheet(path):
     frames = extract_frames(path, probe(path)[0])
     rows = (len(frames) + 2) // 3
     return run(["ffmpeg", "-v", "error", "-f", "image2pipe", "-c:v", "mjpeg", "-i", "-",
-                "-frames:v", "1", "-vf", "scale=iw*0.6:-2,tile=3x%d:padding=6" % rows,
+                "-frames:v", "1", "-vf", "tile=3x%d:padding=6" % rows,
                 "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "-"], stdin=b"".join(frames))
 
 
@@ -272,10 +273,14 @@ class Analyzer:
     def prompt(self, key, title, with_image):
         with self.cond:
             transcript = self.results.get(key, {}).get("transcript")
+        transcript = transcript and transcript[:MAX_TRANSCRIPT_PHONE]
         images = ("Das Bild zeigt Standbilder aus einem Video, zeilenweise von links nach rechts "
                   "in zeitlicher Reihenfolge." if with_image else
-                  "Es geht um ein Video. Du kannst es nicht sehen, sondern kennst nur Titel und Gesprochenes.")
-        return build_prompt(images, title, transcript)
+                  "Es geht um ein Video. Du kannst es nicht sehen, sondern kennst nur Titel, "
+                  "Gesprochenes und eingeblendeten Text.")
+        prompt = build_prompt(images, title, transcript)
+        # Der Kurzbefehl hängt den erkannten Text direkt dahinter.
+        return prompt if with_image else prompt + "\n\nIn den Bildern erkannter Text, kann Fehler enthalten:\n"
 
     def finish(self, key, mtime, text):
         """Antwort vom iPhone speichern."""
@@ -289,7 +294,7 @@ class Analyzer:
         with self.cond:
             transcript = self.results.get(key, {}).get("transcript")
             result = {"summary": summary, "tags": tags, "transcript": transcript,
-                      "model": "Locally auf dem iPhone", "mtime": mtime}
+                      "model": "Apple Intelligence", "mtime": mtime}
             self.results[key] = result
             self.save()
             self.events.append({"id": key, "analysis": public(result), "ready": True, "error": None})

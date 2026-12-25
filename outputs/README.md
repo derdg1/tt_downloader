@@ -33,34 +33,45 @@ Die Lupe öffnet die Übersicht mit Suche und Ordnerfilter. Ein Tipp auf den Aut
 
 ## Videos mit lokaler KI zusammenfassen
 
-Die Zusammenfassung schreibt die App **Locally** auf dem iPhone. Der Server, z. B. ein NUC, bereitet die
+Die Zusammenfassung schreibt **Apple Intelligence** auf dem iPhone. Der Server, z. B. ein NUC, bereitet die
 Videos vor: Er setzt sechs Standbilder zu einem Bild zusammen und schreibt mit Whisper Gesprochenes mit.
-Ein Kurzbefehl holt beides ab, lässt Locally antworten und schickt das Ergebnis zurück. Danach sehen es alle
-Geräte, und die Suche findet Videos auch nach ihrem Inhalt.
+Ein Kurzbefehl holt beides ab, liest eingeblendeten Text aus dem Bild, lässt das Modell auf dem iPhone antworten
+und schickt das Ergebnis zurück. Danach sehen es alle Geräte, und die Suche findet Videos auch nach ihrem Inhalt.
 
-Im Container ist alles Nötige enthalten. Ohne Container richtet `./setup.sh --ki` ffmpeg und Whisper ein.
+Voraussetzung: iOS 26 oder neuer und ein iPhone mit eingeschaltetem Apple Intelligence (ab iPhone 15 Pro).
+Auf dem Server ist im Container alles Nötige enthalten. Ohne Container richtet `./setup.sh --ki` ffmpeg und
+Whisper ein.
 
 **Kurzbefehl einmalig anlegen** (Name genau `Clipfeed`; je nach iOS-Version heißen Felder etwas anders):
 
-1. „Inhalte von URL abrufen“: Variable *Kurzbefehleingabe*, direkt dahinter `/prompt`
-2. „Inhalte von URL abrufen“: *Kurzbefehleingabe*, dahinter `/bild.jpg`
-3. Aktion von Locally: als Text das Ergebnis aus 1, als Bild das Ergebnis aus 2
-4. „Inhalte von URL abrufen“: *Kurzbefehleingabe*, dahinter `/ergebnis`, Methode POST, Anfrage als JSON,
-   Textfeld mit dem Schlüssel `text` und der Antwort von Locally als Wert
+1. „Text teilen“: *Kurzbefehleingabe*, nach neuen Zeilen
+2. „Mit jedem wiederholen“: der geteilte Text. Die Schritte 3 bis 7 kommen in die Schleife.
+3. „Inhalte von URL abrufen“: *Wiederholungsobjekt*, direkt dahinter `/prompt-ohne-bild`
+4. „Inhalte von URL abrufen“: *Wiederholungsobjekt*, dahinter `/bild.jpg`
+5. „Text aus Bild extrahieren“: Ergebnis aus 4
+6. „Modell verwenden“: Modell „Auf dem Gerät“, Anfrage: Ergebnis aus 3, direkt dahinter das aus 5, Ausgabe: Text
+7. „Inhalte von URL abrufen“: *Wiederholungsobjekt*, dahinter `/ergebnis`, Methode POST, Anfrage als JSON,
+   Textfeld mit dem Schlüssel `text` und der Antwort aus 6 als Wert
 
-Das Modell in Locally muss Bilder verstehen. Hat die Aktion kein Bildfeld, entfällt Schritt 2, und in
-Schritt 1 steht `/prompt-ohne-bild`. Dann beruht die Zusammenfassung nur auf Titel und Gesprochenem.
+**Benutzen:** In der Übersicht (Lupe) „Alle vorbereiten“, danach „Zusammenfassen“: Das iPhone arbeitet bis zu
+20 Videos nacheinander ab. Einzelne Videos gehen über den Knopf „Inhalt“. Lass das iPhone dabei entsperrt und die
+Kurzbefehle-App offen; es muss den Server im WLAN erreichen.
 
-**Benutzen:** Knopf „Inhalt“ → „Video vorbereiten“ → „Mit Locally zusammenfassen“. „Alle vorbereiten“ in der
-Übersicht (Lupe) erledigt den ersten Schritt für alle Videos im Voraus. Die Zusammenfassung selbst startest du
-pro Video; das iPhone muss dabei entsperrt sein und den Server im WLAN erreichen.
+**Mit oder ohne Bilder:** So eingerichtet kennt das Modell Titel, Gesprochenes und eingeblendeten Text, aber nicht,
+was zu sehen ist. Bei Videos ohne Sprache und Text bleibt die Zusammenfassung dünn. Ab iOS 27 versteht das Modell
+auf dem iPhone grundsätzlich Bilder. Ob die Aktion „Modell verwenden“ das nutzt, zeigt ein Test: ein Kurzbefehl nur
+mit dieser Aktion, Modell „Auf dem Gerät“, Anfrage „Was ist zu sehen?“ und ein Foto dahinter.
+
+- Beschreibt es das Foto richtig: in Schritt 3 `/prompt` verwenden, Schritt 5 weglassen und in Schritt 6 statt des
+  Textes das Bild aus 4 einsetzen.
+- Sonst bei der Einrichtung oben bleiben. Mit dem Modell „Cloud“ gehen Bilder ebenfalls, dann aber über Apples Server.
 
 **Stattdessen oMLX auf einem Mac:** In `config.json` `"llm_url": "http://127.0.0.1:8000/v1"` eintragen (im
 Portainer-Stack `LLM_URL`). Dann analysiert der Server alle Videos ohne iPhone. Optional sind `"model"` (muss
 Bilder verstehen, sonst drohen erfundene Inhalte) und `"api_key"`.
 
-**Grenzen:** Das Modell sieht nur sechs Bilder und höchstens die ersten 6000 Zeichen des Gesprochenen. Bei langen
-Videos fehlt daher Inhalt, und Fehler sind möglich.
+**Grenzen:** Berücksichtigt werden nur sechs Standbilder und der Anfang des Gesprochenen (iPhone 4000, oMLX 6000
+Zeichen). Bei langen Videos fehlt daher Inhalt, und Fehler sind möglich.
 
 ## Als Container mit Portainer
 
