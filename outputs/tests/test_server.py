@@ -202,6 +202,17 @@ class AnalyzerTest(unittest.TestCase):
         bad.write_text("kaputt")
         self.assertIsNone(thumbs.get("b", bad))
 
+    def test_single_request_goes_first(self):
+        a = self.analyzer()
+        gate = threading.Event()
+        a.analyze = lambda path, title: gate.wait(5) and None
+        a.add([(k, self.video, "") for k in "abc"])
+        a.add_first(("c", self.video, ""))
+        gate.set()
+        order = [e["id"] for e in self.wait(a, 3)]
+        self.assertLess(order.index("c"), order.index("b"))
+        self.assertEqual(sorted(order), ["a", "b", "c"])
+
     def test_bad_file_does_not_stop_queue(self):
         bad = self.base / "bad.mp4"
         bad.write_text("kaputt")

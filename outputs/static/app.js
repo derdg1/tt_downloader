@@ -474,6 +474,9 @@ let helpOpen = false;
 function openSheet() {
   $("#sheet").hidden = false;
   paintSheet();
+  // Fürs iPhone gleich vorbereiten, dann genügt ein Tipp zum Zusammenfassen.
+  const item = list[current];
+  if (phone && item && !item.ready && jobs.current !== item.id && !errors.has(item.id)) analyze({ id: item.id });
 }
 function closeSheet() { $("#sheet").hidden = true; }
 
@@ -503,7 +506,7 @@ function paintSheet() {
   } else if (!running && !waiting && !errors.has(item.id)) {
     nodes.push(el("p", "", !phone ? "Noch nicht analysiert. Die Analyse läuft komplett auf deinen eigenen Geräten."
       : item.ready ? "Vorbereitet. Dein iPhone kann das Video jetzt mit Apple Intelligence zusammenfassen."
-        : "Noch nicht vorbereitet. Der Server schreibt zuerst Gesprochenes mit, danach fasst dein iPhone zusammen."));
+        : "Noch nicht vorbereitet. Der Server schreibt zuerst Gesprochenes mit, danach fasst dein iPhone lokal zusammen."));
   }
   if (running) nodes.push(el("p", "dim", (phone ? "Wird gerade vorbereitet." : "Wird gerade analysiert.") + " Das kann ein paar Minuten dauern."));
   else if (waiting) nodes.push(el("p", "dim", phone ? "Wartet auf die Vorbereitung." : "Wartet auf die Analyse."));

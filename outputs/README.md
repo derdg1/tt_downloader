@@ -54,7 +54,8 @@ Whisper ein.
    Textfeld mit dem Schlüssel `text` und der Antwort aus 6 als Wert
 
 **Benutzen:** In der Übersicht (Lupe) „Alle vorbereiten“, danach „Zusammenfassen“: Das iPhone arbeitet bis zu
-20 Videos nacheinander ab. Einzelne Videos gehen über den Knopf „Inhalt“. Lass das iPhone dabei entsperrt und die
+20 Videos nacheinander ab. Bei Bedarf geht es auch einzeln: „Inhalt“ öffnen, das
+Video wird sofort vorbereitet, dann „Auf dem iPhone zusammenfassen“. Lass das iPhone dabei entsperrt und die
 Kurzbefehle-App offen; es muss den Server im WLAN erreichen.
 
 **Mit oder ohne Bilder:** So eingerichtet kennt das Modell Titel, Gesprochenes und eingeblendeten Text, aber nicht,

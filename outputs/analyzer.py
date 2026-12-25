@@ -304,6 +304,15 @@ class Analyzer:
         save_json(self.store, {k: r for k, r in self.results.items()
                                if r["summary"] or r["transcript"] is not None})
 
+    def add_first(self, job):
+        """Einzeln angefordert: vor allen wartenden Aufträgen erledigen."""
+        with self.cond:
+            if job[0] == self.current:
+                return
+            self.queue = deque(j for j in self.queue if j[0] != job[0])
+            self.queue.appendleft(job)
+            self.cond.notify()
+
     def add(self, jobs):
         with self.cond:
             busy = {job[0] for job in self.queue} | {self.current}

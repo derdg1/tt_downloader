@@ -171,7 +171,7 @@ class Library:
             if key not in self.files:
                 return False
             job = (key, *self.files[key])
-        self.analyzer.add([job])
+        self.analyzer.add_first(job)
         return True
 
     def item(self, key):
