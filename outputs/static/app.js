@@ -68,7 +68,7 @@ function show(items, start = 0) {
   feed.replaceChildren(...slides);
   empty.hidden = items.length > 0;
   seek.hidden = !items.length;
-  if (!items.length) return showEmpty();
+  if (!items.length) { closeSheet(); return showEmpty(); }
   feed.scrollTop = start * feed.clientHeight;
   activate(start);
 }
@@ -117,6 +117,7 @@ function fill(index) {
     rail.append(b);
   };
   button("like", () => like(index, !item.liked));
+  button("ai", openSheet);
   button("auto", toggleAuto);
   button("sound", toggleSound);
 
@@ -136,6 +137,7 @@ function paintRail(index) {
     if (pressed !== null) b.setAttribute("aria-pressed", String(pressed));
   };
   paint("like", "heart", "Like", list[index].liked, "Gefällt mir");
+  paint("ai", "ai", "Inhalt", null, "Zusammenfassung anzeigen");
   paint("auto", "next", "Auto", auto, "Automatisch weiter");
   paint("sound", muted ? "mute" : "sound", muted ? "Stumm" : "Ton", null, muted ? "Ton einschalten" : "Stummschalten");
 }
@@ -171,6 +173,7 @@ function activate(index) {
     }
   }
   paintSeek();
+  paintSheet();
   play();
 }
 
@@ -299,12 +302,14 @@ document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") closeBrowse();
     return;
   }
-  if (event.key === " " && event.target.closest("button")) return;
+  if (event.key === " " && event.target.closest("button, summary")) return;
   if (event.target === seek && event.key.startsWith("Arrow")) return;
   const actions = {
     ArrowDown: () => go(1), ArrowUp: () => go(-1),
     " ": () => setPaused(!userPaused),
     l: () => like(current, !list[current].liked),
+    i: () => ($("#sheet").hidden ? openSheet() : closeSheet()),
+    Escape: closeSheet,
     m: toggleSound, a: toggleAuto,
     ArrowRight: () => { active().currentTime += 5; },
     ArrowLeft: () => { active().currentTime -= 5; },
@@ -352,9 +357,9 @@ const thumbs = new IntersectionObserver((entries) => {
   }
 }, { root: browse, rootMargin: "200px" });
 
-function openBrowse(selected = null) {
+function openBrowse(selected = null, query = "") {
   folder = selected;
-  $("#query").value = "";
+  $("#query").value = query;
   browse.hidden = false;
   $("#stage").inert = true;
   active()?.pause();
@@ -381,10 +386,12 @@ function paintBrowse() {
   }));
   const words = $("#query").value.toLowerCase().split(/\s+/).filter(Boolean);
   const found = videos.filter((v) => {
-    const haystack = (v.title + " " + v.author + " " + v.folder).toLowerCase();
+    const haystack = (v.title + " " + v.author + " " + v.folder + " " + (v.analysis
+      ? [v.analysis.summary, ...v.analysis.tags, v.analysis.transcript].join(" ") : "")).toLowerCase();
     return (folder === null || v.folder === folder) && words.every((w) => haystack.includes(w));
   });
   $("#count").textContent = found.length === 1 ? "1 Video" : found.length + " Videos";
+  paintJobs();
   thumbs.disconnect();
   $("#grid").querySelectorAll("video").forEach(release);
   $("#grid").replaceChildren(...found.map((item, index) => {
@@ -400,6 +407,112 @@ function paintBrowse() {
     return tile;
   }));
 }
+
+/* ---------- Lokale KI-Analyse ---------- */
+
+let jobs = { current: null, waiting: [], next: 0 };
+let lastError = "";
+const errors = new Map();        // Video-ID -> Fehlermeldung
+let pollTimer = 0;
+
+function openSheet() {
+  $("#sheet").hidden = false;
+  paintSheet();
+}
+function closeSheet() { $("#sheet").hidden = true; }
+
+function paintSheet() {
+  const item = list[current];
+  if ($("#sheet").hidden || !item) return;
+  const { analysis } = item;
+  const running = jobs.current === item.id;
+  const waiting = jobs.waiting.includes(item.id);
+  const nodes = [];
+  if (analysis) {
+    nodes.push(el("p", "", analysis.summary));
+    const tags = el("div", "tags");
+    for (const tag of analysis.tags) {
+      const chip = el("button", "", tag);
+      chip.addEventListener("click", () => openBrowse(null, tag));
+      tags.append(chip);
+    }
+    nodes.push(tags);
+    if (analysis.transcript) {
+      const details = el("details");
+      details.append(el("summary", "", "Gesprochener Text"), el("p", "", analysis.transcript));
+      nodes.push(details);
+    }
+    nodes.push(el("p", "dim", "Erstellt mit " + analysis.model + ", kann Fehler enthalten."
+      + (analysis.transcript === null ? " Nur anhand der Bilder: Die Spracherkennung ist nicht eingerichtet." : "")));
+  } else if (!running && !waiting && !errors.has(item.id)) {
+    nodes.push(el("p", "", "Noch nicht analysiert. Die Analyse läuft komplett auf dem Rechner, auf dem Clipfeed gestartet ist."));
+  }
+  if (running) nodes.push(el("p", "dim", "Wird gerade analysiert. Das kann ein paar Minuten dauern."));
+  else if (waiting) nodes.push(el("p", "dim", "Wartet auf die Analyse."));
+  else if (errors.has(item.id)) nodes.push(el("p", "problem", errors.get(item.id)));
+  $("#sheet-body").replaceChildren(...nodes);
+  $("#analyze").hidden = running || waiting;
+  $("#analyze").textContent = analysis ? "Neu analysieren" : "Video analysieren";
+}
+
+function paintJobs() {
+  const open = jobs.waiting.length + (jobs.current ? 1 : 0);
+  const missing = videos.filter((v) => !v.analysis).length;
+  $("#ai-status").textContent = open ? "Analyse läuft, noch " + open
+    : lastError || (missing ? missing + " noch nicht analysiert" : "Alle Videos analysiert");
+  $("#analyze-all").textContent = jobs.waiting.length ? "Anhalten" : "Alle analysieren";
+  $("#analyze-all").hidden = jobs.waiting.length ? false : Boolean(open) || !missing;
+}
+
+async function analyze(body) {
+  lastError = "";
+  if (body.id) errors.delete(body.id); else if (body.all) errors.clear();
+  try {
+    const response = await fetch("/api/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) throw new Error(response.status);
+  } catch {
+    lastError = "Server nicht erreichbar.";
+    if (body.id) errors.set(body.id, lastError);
+  }
+  await poll();
+}
+
+async function poll() {
+  clearTimeout(pollTimer);
+  try {
+    const response = await fetch("/api/analysis?since=" + jobs.next);
+    if (!response.ok) throw new Error(response.status);
+    jobs = await response.json();
+    for (const event of jobs.events) {
+      const item = videos.find((v) => v.id === event.id);
+      if (item && event.analysis) item.analysis = event.analysis;
+      if (event.error) {
+        errors.set(event.id, event.error);
+        lastError = event.error;
+      } else {
+        errors.delete(event.id);
+      }
+    }
+  } catch { /* beim nächsten Mal erneut versuchen */ }
+  // Offenen "Gesprochener Text" nicht bei jeder Abfrage zuklappen
+  const state = JSON.stringify([jobs.current, jobs.waiting.length, jobs.next]);
+  if (state !== poll.last || jobs.events?.length || lastError) {
+    poll.last = state;
+    paintSheet();
+  }
+  paintJobs();
+  clearTimeout(pollTimer);
+  if (jobs.current || jobs.waiting.length) pollTimer = setTimeout(poll, 2000);
+}
+
+$("#close-sheet").addEventListener("click", closeSheet);
+$("#analyze").addEventListener("click", () => analyze({ id: list[current].id }));
+$("#analyze-all").addEventListener("click", () =>
+  analyze(jobs.waiting.length ? { cancel: true } : { all: true }));
 
 /* ---------- Start ---------- */
 
@@ -419,6 +532,7 @@ async function load() {
   mix = shuffle(videos);
   showTab(["mix", "new", "liked"].includes(tab) ? tab : "mix");
   if (!browse.hidden) paintBrowse();
+  poll();
 }
 $("#tabs").addEventListener("click", (event) => {
   const name = event.target.dataset.tab;

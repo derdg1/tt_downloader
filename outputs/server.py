@@ -14,7 +14,9 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
+
+from analyzer import LLM, LLM_URL, Analyzer, save_json
 
 BASE = Path(__file__).resolve().parent
 STATIC = {
@@ -52,9 +54,10 @@ def read_sidecar(video):
 
 
 class Library:
-    def __init__(self, root, likes_file):
+    def __init__(self, root, likes_file, analyzer):
         self.root = Path(root).expanduser().resolve()
         self.likes_file = Path(likes_file)
+        self.analyzer = analyzer
         self.lock = threading.Lock()
         self.files = {}
         try:
@@ -78,13 +81,15 @@ class Library:
                 key = hashlib.sha1(os.fsencode(rel.as_posix())).hexdigest()[:16]
                 title, author = read_sidecar(path)
                 parent = "" if rel.parent == Path(".") else rel.parent.as_posix()
-                files[key] = path
+                title = printable(title or path.stem)
+                files[key] = (path, title)
                 videos.append({
                     "id": key,
-                    "title": printable(title or path.stem),
+                    "title": title,
                     "author": printable(author or rel.parent.name or self.root.name),
                     "folder": printable(parent),
                     "mtime": stat.st_mtime,
+                    "analysis": self.analyzer.get(key, stat.st_mtime),
                 })
         videos.sort(key=lambda v: v["mtime"], reverse=True)
         with self.lock:
@@ -95,16 +100,28 @@ class Library:
 
     def path(self, key):
         with self.lock:
-            return self.files.get(key)
+            return self.files.get(key, (None,))[0]
+
+    def analyze(self, key):
+        with self.lock:
+            if key not in self.files:
+                return False
+            job = (key, *self.files[key])
+        self.analyzer.add([job])
+        return True
+
+    def analyze_missing(self):
+        missing = [v["id"] for v in self.scan() if not v["analysis"]]
+        with self.lock:
+            jobs = [(key, *self.files[key]) for key in missing if key in self.files]
+        self.analyzer.add(jobs)
 
     def like(self, key, liked):
         with self.lock:
             if key not in self.files:
                 return False
             (self.likes.add if liked else self.likes.discard)(key)
-            tmp = self.likes_file.with_suffix(".tmp")
-            tmp.write_text(json.dumps(sorted(self.likes)), "utf-8")
-            tmp.replace(self.likes_file)
+            save_json(self.likes_file, sorted(self.likes))
             return True
 
 
@@ -179,6 +196,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/videos":
             return self.json({"root": printable(str(self.library.root)),
                               "videos": self.library.scan()})
+        if path == "/api/analysis":
+            since = parse_qs(urlsplit(self.path).query).get("since", ["0"])[0]
+            return self.json(self.library.analyzer.status(int(since) if since.isdecimal() else 0))
         if path.startswith("/media/"):
             return self.media(path[len("/media/"):])
         self.reply(404, b"Nicht gefunden")
@@ -234,18 +254,32 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             return self.reply(400, b"Ungueltige Anfrage")
         raw = self.rfile.read(int(length))
-        if self.path != "/api/like":
+        if self.path not in ("/api/like", "/api/analyze"):
             return self.reply(404, b"Nicht gefunden")
         try:
             data = json.loads(raw)
+            if self.path == "/api/analyze":
+                return self.analyze(data)
             key, liked = data["id"], data["liked"]
             if not isinstance(key, str) or not isinstance(liked, bool):
                 raise TypeError
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, AttributeError):
             return self.reply(400, b"Ungueltige Anfrage")
         if not self.library.like(key, liked):
             return self.reply(404, b"Nicht gefunden")
         self.json({"liked": liked})
+
+
+    def analyze(self, data):
+        """{"id": ...} = ein Video (auch erneut), {"all": true} = alle fehlenden,
+        {"cancel": true} = Warteschlange leeren"""
+        if data.get("cancel") is True:
+            self.library.analyzer.cancel()
+        elif data.get("all") is True:
+            self.library.analyze_missing()
+        elif not self.library.analyze(str(data["id"])):
+            return self.reply(404, b"Nicht gefunden")
+        self.json({"ok": True})
 
 
 class Server(ThreadingHTTPServer):
@@ -271,15 +305,19 @@ def main():
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--lan", action="store_true",
                         help="im Heimnetz freigeben, z. B. fürs Handy")
+    parser.add_argument("--model", help="oMLX-Modell für die Analyse, muss Bilder verstehen "
+                        "(sonst aus config.json oder automatisch)")
+    parser.add_argument("--llm-url", help="Adresse von oMLX (sonst aus config.json oder %s)" % LLM_URL)
     args = parser.parse_args()
 
-    folder = args.dir
-    if not folder:
-        try:
-            folder = json.loads((BASE / "config.json").read_text("utf-8"))["video_dir"]
-        except FileNotFoundError:
-            folder = BASE / "videos"
-    library = Library(folder, BASE / "likes.json")
+    try:
+        config = json.loads((BASE / "config.json").read_text("utf-8"))
+    except FileNotFoundError:
+        config = {}
+    folder = args.dir or config.get("video_dir") or BASE / "videos"
+    llm = LLM(args.llm_url or config.get("llm_url"), args.model or config.get("model"),
+              config.get("api_key"))
+    library = Library(folder, BASE / "likes.json", Analyzer(BASE / "analysis.json", llm))
     if not library.root.is_dir():
         sys.exit("Videoordner nicht gefunden: %s" % library.root)
     Handler.library = library

@@ -1,5 +1,7 @@
 config.json
+analysis.json
 likes.json
-likes.tmp
+*.tmp
 videos/
+.venv/
 __pycache__/
