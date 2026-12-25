@@ -80,6 +80,8 @@ class ServerTest(unittest.TestCase):
 
     def test_foreign_host_blocked(self):
         self.assertEqual(self.request("GET", "/api/videos", Host="evil.example")[0].status, 403)
+        self.assertFalse(server.host_allowed("evil.example", {"nas.local"}))
+        self.assertTrue(server.host_allowed("NAS.local:8080", {"nas.local"}))
 
 
 class FakeLLM(BaseHTTPRequestHandler):

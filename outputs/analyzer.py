@@ -5,6 +5,7 @@ auf diesem Rechner. Andere lokale Server mit dieser Schnittstelle gehen ebenso.
 """
 import base64
 import json
+import os
 import re
 import subprocess
 import threading
@@ -103,9 +104,11 @@ class Whisper:
         if self.model is None:
             try:
                 from faster_whisper import WhisperModel
-                # Nur lokal: Das Modell lädt setup.sh, hier wird nichts heruntergeladen.
+                # Das Modell lädt sonst setup.sh. Im Container gibt es das nicht, dort
+                # wird es beim ersten Mal ins Datenvolume geladen.
+                offline = os.environ.get("CLIPFEED_WHISPER_DOWNLOAD") != "1"
                 self.model = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8",
-                                          local_files_only=True)
+                                          local_files_only=offline)
             except Exception as error:
                 print("Spracherkennung nicht verfügbar: %s" % error, flush=True)
                 self.model = False

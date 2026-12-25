@@ -1,0 +1,107 @@
+name: Container
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: container-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: python -m unittest discover tests
+        working-directory: outputs
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Image für den Starttest bauen
+        uses: docker/build-push-action@v6
+        with:
+          context: outputs
+          load: true
+          tags: clipfeed:test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Starttest
+        run: |
+          mkdir videos && touch videos/test.mp4
+          docker run -d --name clipfeed -p 8080:8080 -v "$PWD/videos:/videos:ro" clipfeed:test
+          for _ in $(seq 20); do curl -fs localhost:8080/ >/dev/null && break; sleep 1; done
+          curl -fsS localhost:8080/api/videos | tee /dev/stderr | grep -q '"title": "test"'
+          id=$(curl -fsS localhost:8080/api/videos | jq -r '.videos[0].id')
+          curl -fsS -H 'Content-Type: application/json' -d "{\"id\":\"$id\",\"liked\":true}" localhost:8080/api/like
+          docker exec clipfeed python -c "import faster_whisper"
+          docker exec clipfeed ffmpeg -version | head -1
+          docker stop clipfeed
+          test "$(docker inspect -f '{{.State.ExitCode}}' clipfeed)" = 0
+
+      - name: Protokoll bei Fehler
+        if: failure()
+        run: docker logs clipfeed || true
+
+      - if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          flavor: latest=false
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha
+          labels: |
+            org.opencontainers.image.title=Clipfeed
+
+      - name: Image für amd64 und arm64 bauen und veröffentlichen
+        uses: docker/build-push-action@v6
+        with:
+          context: outputs
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+
+      - name: Portainer aktualisieren
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          WEBHOOK: ${{ secrets.PORTAINER_WEBHOOK }}
+        run: |
+          if [ -z "$WEBHOOK" ]; then
+            echo "PORTAINER_WEBHOOK ist nicht gesetzt, Portainer wird nicht benachrichtigt."
+            exit 0
+          fi
+          curl -fsS -X POST --retry 3 --max-time 60 "$WEBHOOK"
