@@ -85,7 +85,7 @@ Darunter bei „Environment variables“ eintragen:
 | Variable | Bedeutung |
 |---|---|
 | `VIDEO_DIR` | **Pflicht:** Videoordner auf dem Docker-Rechner, z. B. `/volume1/videos` |
-| `PORT` | Port, Standard `8080` |
+| `PORT` | Port, Standard `8090`: `http://IP-DES-RECHNERS:8090` |
 | `HOSTS` | Rechnernamen, über die du die Seite öffnest, z. B. `nas.local`. Bei IP-Adressen nicht nötig |
 | `LLM_URL` | Adresse von oMLX, z. B. `http://192.168.1.20:8000/v1`. Standard ist der Docker-Rechner selbst |
 | `MODEL`, `API_KEY` | wie `model` und `api_key` in `config.json` |
