@@ -1,7 +1,8 @@
-"""Videos lokal analysieren: ffmpeg (Bilder) + Whisper (Sprache) + oMLX (LLM).
+"""Videos lokal analysieren: ffmpeg (Bilder) + Whisper (Sprache) + LLM.
 
-Das LLM wird über die OpenAI-kompatible Schnittstelle angesprochen, standardmäßig
-auf diesem Rechner. Andere lokale Server mit dieser Schnittstelle gehen ebenso.
+Das LLM läuft entweder auf dem iPhone mit Apple Intelligence: Dann bereitet der Server
+die Videos nur vor, und ein Kurzbefehl holt Auftrag und Bild ab und schickt die Antwort
+zurück. Oder es läuft auf einem Server mit OpenAI-kompatibler Schnittstelle wie oMLX.
 """
 import base64
 import json
@@ -20,8 +21,9 @@ NOT_CHAT = re.compile(r"embed|rerank|whisper|ocr|tts", re.I)
 WHISPER_MODEL = "small"
 FRAMES = 6
 MAX_TRANSCRIPT = 6000  # Zeichen, die ans LLM gehen; gespeichert wird alles
+MAX_TRANSCRIPT_PHONE = 4000  # das Modell auf dem iPhone fasst weniger
 
-PROMPT = """Du siehst {count} Standbilder aus einem Video in zeitlicher Reihenfolge.
+PROMPT = """{images}
 Dateititel: {title}
 {speech}
 
@@ -47,9 +49,9 @@ def save_json(path, data):
     tmp.replace(path)
 
 
-def run(args, timeout=120):
+def run(args, timeout=120, stdin=b""):
     try:
-        return subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        return subprocess.run(args, input=stdin, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, timeout=timeout).stdout
     except FileNotFoundError:
         raise SetupError("ffmpeg fehlt. Einrichten mit: ./setup.sh --ki")
@@ -148,6 +150,25 @@ def parse_answer(text):
     return summary, list(dict.fromkeys(t for t in tags if t))[:6]
 
 
+def build_prompt(images, title, transcript):
+    if transcript:
+        speech = "Gesprochenes im Video:\n\"\"\"\n%s\n\"\"\"" % transcript[:MAX_TRANSCRIPT]
+    elif transcript == "":
+        speech = "Im Video wird nicht gesprochen."
+    else:
+        speech = "Ob im Video gesprochen wird, ist nicht bekannt."
+    return PROMPT.format(images=images, title=title, speech=speech)
+
+
+def contact_sheet(path):
+    """Die Standbilder als ein einziges JPEG, drei nebeneinander."""
+    frames = extract_frames(path, probe(path)[0])
+    rows = (len(frames) + 2) // 3
+    return run(["ffmpeg", "-v", "error", "-f", "image2pipe", "-c:v", "mjpeg", "-i", "-",
+                "-frames:v", "1", "-vf", "tile=3x%d:padding=6" % rows,
+                "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "-"], stdin=b"".join(frames))
+
+
 class LLM:
     """Client für oMLX bzw. jeden Server mit OpenAI-kompatibler Schnittstelle."""
 
@@ -200,16 +221,11 @@ class LLM:
                          "Vorhanden: %s" % (problem, ", ".join(names) or "keine"))
 
     def summarize(self, model, title, transcript, frames):
-        if transcript:
-            speech = "Gesprochenes im Video:\n\"\"\"\n%s\n\"\"\"" % transcript[:MAX_TRANSCRIPT]
-        elif transcript == "":
-            speech = "Im Video wird nicht gesprochen."
-        else:
-            speech = "Ob im Video gesprochen wird, ist nicht bekannt."
         content = [{"type": "image_url", "image_url": {
             "url": "data:image/jpeg;base64," + base64.b64encode(f).decode()}} for f in frames]
-        content.append({"type": "text", "text": PROMPT.format(
-            count=len(frames), title=title, speech=speech)})
+        content.append({"type": "text", "text": build_prompt(
+            "Du siehst %d Standbilder aus einem Video in zeitlicher Reihenfolge." % len(frames),
+            title, transcript)})
         answer = self.request("/chat/completions", {
             "model": model,
             "stream": False,
@@ -229,8 +245,9 @@ class Analyzer:
     """Arbeitet eine Warteschlange nacheinander ab und speichert die Ergebnisse."""
 
     def __init__(self, store, llm=None, transcribe=None):
+        """Ohne llm werden Videos nur für das iPhone vorbereitet."""
         self.store = store
-        self.llm = llm or LLM()
+        self.llm = llm
         self.transcribe = transcribe or Whisper()
         self.cond = threading.Condition()
         self.queue = deque()   # (id, Pfad, Titel)
@@ -247,6 +264,54 @@ class Analyzer:
         with self.cond:
             result = self.results.get(key)
         return public(result) if result and result["mtime"] == mtime else None
+
+    def ready(self, key, mtime):
+        """Liegt die Mitschrift für das iPhone bereit?"""
+        with self.cond:
+            return self.results.get(key, {}).get("mtime") == mtime
+
+    def prompt(self, key, title, with_image):
+        with self.cond:
+            transcript = self.results.get(key, {}).get("transcript")
+        transcript = transcript and transcript[:MAX_TRANSCRIPT_PHONE]
+        images = ("Das Bild zeigt Standbilder aus einem Video, zeilenweise von links nach rechts "
+                  "in zeitlicher Reihenfolge." if with_image else
+                  "Es geht um ein Video. Du kannst es nicht sehen, sondern kennst nur Titel, "
+                  "Gesprochenes und eingeblendeten Text.")
+        prompt = build_prompt(images, title, transcript)
+        # Der Kurzbefehl hängt den erkannten Text direkt dahinter.
+        return prompt if with_image else prompt + "\n\nIn den Bildern erkannter Text, kann Fehler enthalten:\n"
+
+    def finish(self, key, mtime, text):
+        """Antwort vom iPhone speichern."""
+        try:
+            summary, tags = parse_answer(text)
+        except AnalysisError:
+            # Kleine Modelle halten sich nicht immer an JSON, der Text zählt trotzdem.
+            summary, tags = text.split("</think>")[-1].strip()[:4000], []
+            if not summary or summary.startswith("{"):
+                raise
+        with self.cond:
+            transcript = self.results.get(key, {}).get("transcript")
+            result = {"summary": summary, "tags": tags, "transcript": transcript,
+                      "model": "Apple Intelligence", "mtime": mtime}
+            self.results[key] = result
+            self.save()
+            self.events.append({"id": key, "analysis": public(result), "ready": True, "error": None})
+
+    def save(self):
+        # Ohne Mitschrift Vorbereitetes nicht festhalten: Whisper kann noch dazukommen.
+        save_json(self.store, {k: r for k, r in self.results.items()
+                               if r["summary"] or r["transcript"] is not None})
+
+    def add_first(self, job):
+        """Einzeln angefordert: vor allen wartenden Aufträgen erledigen."""
+        with self.cond:
+            if job[0] == self.current:
+                return
+            self.queue = deque(j for j in self.queue if j[0] != job[0])
+            self.queue.appendleft(job)
+            self.cond.notify()
 
     def add(self, jobs):
         with self.cond:
@@ -288,23 +353,29 @@ class Analyzer:
                 if result:
                     self.results[key] = result
                     try:
-                        save_json(self.store, self.results)
+                        self.save()
                     except OSError as error:
                         message = "Ergebnis nicht gespeichert: %s" % error
                 if fatal:
                     self.queue.clear()
-                self.events.append({"id": key, "analysis": public(result), "error": message})
+                self.events.append({"id": key, "analysis": public(result),
+                                    "ready": bool(result), "error": message})
 
     def analyze(self, path, title):
         mtime = path.stat().st_mtime
-        model = self.llm.pick_model()  # zuerst: scheitert schnell, wenn oMLX nicht läuft
+        # zuerst: scheitert schnell, wenn oMLX nicht läuft
+        model = self.llm.pick_model() if self.llm else None
         duration, has_audio = probe(path)
-        frames = extract_frames(path, duration)
+        frames = extract_frames(path, duration) if self.llm else []
         transcript = self.transcribe(path) if has_audio else ""
-        summary, tags = self.llm.summarize(model, title, transcript, frames)
+        summary, tags = None, []
+        if self.llm:
+            summary, tags = self.llm.summarize(model, title, transcript, frames)
         return {"summary": summary, "tags": tags, "transcript": transcript,
                 "model": model, "mtime": mtime}
 
 
 def public(result):
-    return result and {k: result[k] for k in ("summary", "tags", "transcript", "model")}
+    if not result or not result["summary"]:
+        return None
+    return {k: result[k] for k in ("summary", "tags", "transcript", "model")}

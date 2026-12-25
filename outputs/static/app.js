@@ -8,6 +8,7 @@ const store = {
 };
 
 let root = "";
+let phone = true;       // Zusammenfassung macht das iPhone, nicht der Server
 let videos = [];        // alle Videos, neueste zuerst
 let mix = [];           // zufällige Reihenfolge für "Für dich"
 let list = [];          // aktuell angezeigte Videos
@@ -466,10 +467,16 @@ let jobs = { current: null, waiting: [], next: 0 };
 let lastError = "";
 const errors = new Map();        // Video-ID -> Fehlermeldung
 let pollTimer = 0;
+let expected = new Set();        // Videos, deren Antwort vom iPhone noch aussteht
+let expectUntil = 0;
+let helpOpen = false;
 
 function openSheet() {
   $("#sheet").hidden = false;
   paintSheet();
+  // Fürs iPhone gleich vorbereiten, dann genügt ein Tipp zum Zusammenfassen.
+  const item = list[current];
+  if (phone && item && !item.ready && jobs.current !== item.id && !errors.has(item.id)) analyze({ id: item.id });
 }
 function closeSheet() { $("#sheet").hidden = true; }
 
@@ -495,24 +502,69 @@ function paintSheet() {
       nodes.push(details);
     }
     nodes.push(el("p", "dim", "Erstellt mit " + analysis.model + ", kann Fehler enthalten."
-      + (analysis.transcript === null ? " Nur anhand der Bilder: Die Spracherkennung ist nicht eingerichtet." : "")));
+      + (analysis.transcript === null ? " Ohne Gesprochenes: Die Spracherkennung ist nicht eingerichtet." : "")));
   } else if (!running && !waiting && !errors.has(item.id)) {
-    nodes.push(el("p", "", "Noch nicht analysiert. Die Analyse läuft komplett auf dem Rechner, auf dem Clipfeed gestartet ist."));
+    nodes.push(el("p", "", !phone ? "Noch nicht analysiert. Die Analyse läuft komplett auf deinen eigenen Geräten."
+      : item.ready ? "Vorbereitet. Dein iPhone kann das Video jetzt mit Apple Intelligence zusammenfassen."
+        : "Noch nicht vorbereitet. Der Server schreibt zuerst Gesprochenes mit, danach fasst dein iPhone lokal zusammen."));
   }
-  if (running) nodes.push(el("p", "dim", "Wird gerade analysiert. Das kann ein paar Minuten dauern."));
-  else if (waiting) nodes.push(el("p", "dim", "Wartet auf die Analyse."));
+  if (running) nodes.push(el("p", "dim", (phone ? "Wird gerade vorbereitet." : "Wird gerade analysiert.") + " Das kann ein paar Minuten dauern."));
+  else if (waiting) nodes.push(el("p", "dim", phone ? "Wartet auf die Vorbereitung." : "Wartet auf die Analyse."));
   else if (errors.has(item.id)) nodes.push(el("p", "problem", errors.get(item.id)));
+  const handOver = phone && item.ready;
+  if (handOver) nodes.push(shortcutHelp());
   $("#sheet-body").replaceChildren(...nodes);
   $("#analyze").hidden = running || waiting;
-  $("#analyze").textContent = analysis ? "Neu analysieren" : "Video analysieren";
+  $("#analyze").textContent = handOver ? (analysis ? "Neu zusammenfassen" : "Auf dem iPhone zusammenfassen")
+    : phone ? "Video vorbereiten" : analysis ? "Neu analysieren" : "Video analysieren";
+}
+
+/* Der Kurzbefehl bekommt die Adressen der Videos, eine pro Zeile, und erledigt den Rest. */
+const SHORTCUT = "Clipfeed";
+const BATCH = 20;
+function handToPhone(items) {
+  expected = new Set(items.map((item) => item.id));
+  expectUntil = Date.now() + items.length * 3 * 60 * 1000;
+  expected.forEach((id) => errors.delete(id));
+  helpOpen = false;
+  paintSheet();
+  $("#sheet").scrollTop = 0;
+  const text = items.map((item) => location.origin + "/api/phone/" + item.id).join("\n");
+  location.href = "shortcuts://run-shortcut?name=" + SHORTCUT + "&input=text&text=" + encodeURIComponent(text);
+  poll();
+}
+const openForPhone = () => videos.filter((v) => v.ready && !v.analysis);
+function shortcutHelp() {
+  const details = el("details");
+  const steps = el("ol");
+  for (const text of [
+    "Kurzbefehle-App öffnen, neuen Kurzbefehl anlegen und genau „" + SHORTCUT + "“ nennen.",
+    "„Text teilen“: Kurzbefehleingabe, nach neuen Zeilen.",
+    "„Mit jedem wiederholen“: der geteilte Text. Alle weiteren Aktionen kommen in diese Schleife.",
+    "„Inhalte von URL abrufen“: Variable Wiederholungsobjekt, direkt dahinter /prompt-ohne-bild",
+    "„Inhalte von URL abrufen“: Wiederholungsobjekt, dahinter /bild.jpg",
+    "„Text aus Bild extrahieren“: das Ergebnis aus Schritt 5.",
+    "„Modell verwenden“: Modell „Auf dem Gerät“. Als Anfrage das Ergebnis aus Schritt 4, direkt dahinter das aus Schritt 6. Ausgabe: Text.",
+    "„Inhalte von URL abrufen“: Wiederholungsobjekt, dahinter /ergebnis. Methode POST, Anfrage als JSON, ein Textfeld mit dem Schlüssel text und der Antwort des Modells als Wert.",
+    "Mit Bildern, falls „Auf dem Gerät“ bei dir Fotos versteht: in Schritt 4 /prompt verwenden, Schritt 6 weglassen und in Schritt 7 statt des Textes das Bild aus Schritt 5 einsetzen.",
+  ]) steps.append(el("li", "", text));
+  details.append(el("summary", "", "Kurzbefehl einmalig einrichten"), steps);
+  details.open = helpOpen;
+  details.addEventListener("toggle", () => { helpOpen = details.open; });
+  return details;
 }
 
 function paintJobs() {
   const open = jobs.waiting.length + (jobs.current ? 1 : 0);
-  const missing = videos.filter((v) => !v.analysis).length;
-  $("#ai-status").textContent = open ? "Analyse läuft, noch " + open
-    : lastError || (missing ? missing + " noch nicht analysiert" : "Alle Videos analysiert");
-  $("#analyze-all").textContent = jobs.waiting.length ? "Anhalten" : "Alle analysieren";
+  const missing = videos.filter((v) => !(phone ? v.ready : v.analysis)).length;
+  $("#ai-status").textContent = open ? (phone ? "Vorbereitung" : "Analyse") + " läuft, noch " + open
+    : lastError || (phone ? (missing ? missing + " nicht vorbereitet" : "Alle fürs iPhone vorbereitet")
+      : missing ? missing + " noch nicht analysiert" : "Alle Videos analysiert");
+  $("#analyze-all").textContent = jobs.waiting.length ? "Anhalten" : phone ? "Alle vorbereiten" : "Alle analysieren";
+  const waitingForPhone = phone ? openForPhone().length : 0;
+  $("#phone-row").hidden = !waitingForPhone;
+  $("#phone-status").textContent = waitingForPhone + " bereit fürs iPhone";
+  $("#summarize-next").textContent = waitingForPhone > BATCH ? "Nächste " + BATCH + " zusammenfassen" : "Zusammenfassen";
   $("#analyze-all").hidden = jobs.waiting.length ? false : Boolean(open) || !missing;
 }
 
@@ -541,7 +593,11 @@ async function poll() {
     jobs = await response.json();
     for (const event of jobs.events) {
       const item = videos.find((v) => v.id === event.id);
-      if (item && event.analysis) item.analysis = event.analysis;
+      if (item && event.ready) item.ready = true;
+      if (item && event.analysis) {
+        item.analysis = event.analysis;
+        expected.delete(event.id);
+      }
       if (event.error) {
         errors.set(event.id, event.error);
         lastError = event.error;
@@ -558,11 +614,15 @@ async function poll() {
   }
   paintJobs();
   clearTimeout(pollTimer);
-  if (jobs.current || jobs.waiting.length) pollTimer = setTimeout(poll, 2000);
+  if (jobs.current || jobs.waiting.length || (expected.size && Date.now() < expectUntil)) pollTimer = setTimeout(poll, 2000);
 }
 
 $("#close-sheet").addEventListener("click", closeSheet);
-$("#analyze").addEventListener("click", () => analyze({ id: list[current].id }));
+$("#analyze").addEventListener("click", () => {
+  const item = list[current];
+  if (phone && item.ready) handToPhone([item]); else analyze({ id: item.id });
+});
+$("#summarize-next").addEventListener("click", () => handToPhone(openForPhone().slice(0, BATCH)));
 $("#analyze-all").addEventListener("click", () =>
   analyze(jobs.waiting.length ? { cancel: true } : { all: true }));
 
@@ -572,7 +632,7 @@ async function load() {
   try {
     const response = await fetch("/api/videos");
     if (!response.ok) throw new Error(response.status);
-    ({ root, videos } = await response.json());
+    ({ root, phone, videos } = await response.json());
   } catch {
     if (videos.length) return;
     empty.hidden = false;
@@ -602,6 +662,8 @@ $("#query").addEventListener("input", () => {
 $("#rescan").addEventListener("click", load);
 empty.querySelector("button").addEventListener("click", load);
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) active()?.pause(); else play();
+  if (document.hidden) return active()?.pause();
+  play();
+  if (expected.size) poll();  // zurück aus der Kurzbefehle-App
 });
 load();

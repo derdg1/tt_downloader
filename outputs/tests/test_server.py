@@ -79,6 +79,39 @@ class ServerTest(unittest.TestCase):
         self.assertTrue(self.videos()["anna"]["liked"])
         self.assertEqual(json.loads(self.likes.read_text()), [key])
 
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg fehlt")
+    def test_phone_round_trip(self):
+        library = server.Handler.library
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=d=2:s=360x640", "-f", "lavfi",
+                        "-i", "sine=d=2", str(library.root / "clip.mkv")], check=True)
+        library.analyzer.transcribe = lambda path: "Hallo Welt"
+        clip = lambda: next(v for v in json.loads(self.request("GET", "/api/videos")[1])["videos"]
+                            if v["title"] == "clip")
+        self.assertFalse(clip()["ready"])
+        library.analyze(clip()["id"])
+        for _ in range(100):
+            if clip()["ready"]:
+                break
+            time.sleep(0.05)
+        self.assertTrue(clip()["ready"])
+        self.assertIsNone(clip()["analysis"])
+        base = "/api/phone/" + clip()["id"]
+        self.assertIn("Hallo Welt", self.request("GET", base + "/prompt")[1].decode())
+        text = self.request("GET", base + "/prompt-ohne-bild")[1].decode()
+        self.assertIn("nicht sehen", text)
+        self.assertTrue(text.endswith("enthalten:\n"))
+        self.assertEqual(self.request("GET", base + "/bild.jpg")[1][:2], b"\xff\xd8")
+        send = lambda text, url=base: self.request("POST", url + "/ergebnis", json.dumps({"text": text}),
+                                                   **{"Content-Type": "application/json"})[0].status
+        self.assertEqual(send('Gern: {"summary": "Bunt.", "tags": ["Farbe"]}'), 200)
+        self.assertEqual((clip()["analysis"]["summary"], clip()["analysis"]["tags"]), ("Bunt.", ["Farbe"]))
+        self.assertEqual(clip()["analysis"]["transcript"], "Hallo Welt")
+        self.assertEqual(send("Nur Text ohne JSON."), 200)
+        self.assertEqual(clip()["analysis"]["summary"], "Nur Text ohne JSON.")
+        self.assertEqual(send(""), 422)
+        self.assertEqual(send(5), 400)
+        self.assertEqual(send("x", "/api/phone/weg"), 404)
+
     def test_foreign_host_blocked(self):
         self.assertEqual(self.request("GET", "/api/videos", Host="evil.example")[0].status, 403)
         self.assertFalse(server.host_allowed("evil.example", {"nas.local"}))
@@ -168,6 +201,17 @@ class AnalyzerTest(unittest.TestCase):
         bad = self.base / "bad.mp4"
         bad.write_text("kaputt")
         self.assertIsNone(thumbs.get("b", bad))
+
+    def test_single_request_goes_first(self):
+        a = self.analyzer()
+        gate = threading.Event()
+        a.analyze = lambda path, title: gate.wait(5) and None
+        a.add([(k, self.video, "") for k in "abc"])
+        a.add_first(("c", self.video, ""))
+        gate.set()
+        order = [e["id"] for e in self.wait(a, 3)]
+        self.assertLess(order.index("c"), order.index("b"))
+        self.assertEqual(sorted(order), ["a", "b", "c"])
 
     def test_bad_file_does_not_stop_queue(self):
         bad = self.base / "bad.mp4"
