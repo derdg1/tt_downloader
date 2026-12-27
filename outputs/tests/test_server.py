@@ -88,7 +88,9 @@ class ServerTest(unittest.TestCase):
         for bad in [{**good, "tags": [1]}, {**good, "summary": " "}, {**good, "transcript": 5}, {"id": "x"}, [], 5]:
             self.assertEqual(send(bad), 400, bad)
         self.assertEqual(send({**good, "id": "weg"}), 404)
-        self.assertEqual(send({**good, "transcript": "x" * 1100000}), 400)
+        # Nur ankündigen: Der Server lehnt sofort ab, das Senden bräche sonst manchmal ab.
+        too_big = {"Content-Type": "application/json", "Content-Length": "1100000"}
+        self.assertEqual(self.request("POST", "/api/analysis", **too_big)[0].status, 400)
         self.assertIsNone(self.videos()["Reise"]["analysis"])
         self.assertEqual(send(good), 200)
         expected = {"summary": "Am Meer.", "tags": ["Meer"], "transcript": None, "model": "m"}
