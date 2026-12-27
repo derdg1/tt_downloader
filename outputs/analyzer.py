@@ -10,6 +10,8 @@ import re
 import subprocess
 import urllib.error
 import urllib.request
+from pathlib import Path
+from urllib.parse import urlsplit
 
 LLM_URL = "http://127.0.0.1:8000/v1"  # Standard von oMLX
 # Namen, an denen man Modelle mit Bildverständnis meist erkennt
@@ -43,6 +45,29 @@ def save_json(path, data):
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False), "utf-8")
     tmp.replace(path)
+
+
+def read_config(path):
+    """Inhalt der config.json, leer wenn es sie nicht gibt"""
+    try:
+        config = json.loads(path.read_text("utf-8"))
+    except FileNotFoundError:
+        return {}
+    except ValueError as error:
+        line = " in Zeile %d" % error.lineno if isinstance(error, json.JSONDecodeError) else ""
+        raise SetupError("Die Datei %s ist nicht lesbar: Fehler%s. Lösche sie einfach und starte "
+                         "noch einmal mit der Adresse von Clipfeed." % (path, line))
+    if not isinstance(config, dict):
+        raise SetupError("Die Datei %s ist nicht lesbar: Alles muss in { } stehen." % path)
+    return config
+
+
+def omlx_key():
+    """API-Key, den oMLX auf diesem Mac selbst gespeichert hat, oder None"""
+    try:
+        return json.loads((Path.home() / ".omlx" / "settings.json").read_text("utf-8"))["auth"]["api_key"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def run(args, timeout=120):
@@ -160,14 +185,18 @@ class LLM:
     def __init__(self, url=None, model=None, api_key=None):
         self.url = (url or LLM_URL).rstrip("/")
         self.wanted = model
-        self.api_key = api_key
+        self.has_key = bool(api_key)
+        # Den Key von oMLX nur an oMLX auf demselben Mac schicken, nie an andere Rechner
+        local = urlsplit(self.url).hostname in ("127.0.0.1", "localhost", "::1")
+        found = [str(key).strip() for key in (api_key, omlx_key() if local else None) if key]
+        self.keys = [key for key in dict.fromkeys(found) if key.isascii() and key.isprintable()]
         # Proxy-Einstellungen des Systems umgehen: Anfragen bleiben lokal.
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def request(self, path, data=None, timeout=10):
         headers = {"Content-Type": "application/json"}
-        if self.api_key:
-            headers["Authorization"] = "Bearer " + self.api_key
+        if self.keys:
+            headers["Authorization"] = "Bearer " + self.keys[0]
         body = None if data is None else json.dumps(data).encode()
         try:
             with self.opener.open(urllib.request.Request(self.url + path, body, headers),
@@ -175,6 +204,12 @@ class LLM:
                 return json.loads(response.read())
         except urllib.error.HTTPError as error:
             if error.code in (401, 403):
+                if len(self.keys) > 1:
+                    self.keys.pop(0)  # falsch eingetragen: den von oMLX gespeicherten nehmen
+                    return self.request(path, data, timeout)
+                if self.has_key or self.keys:
+                    raise SetupError("oMLX lehnt den API-Key ab. Der richtige steht in den Einstellungen "
+                                     'von oMLX und gehört in config.json zu "api_key".')
                 raise SetupError('oMLX verlangt einen API-Key. Trage ihn in config.json als "api_key" ein.')
             if error.code in (400, 422) and data and data.pop("chat_template_kwargs", None):
                 return self.request(path, data, timeout)  # Server kennt die Option nicht

@@ -170,9 +170,10 @@ class AnalyzeTest(unittest.TestCase):
         self.before = self.files()
         server.Handler.library = server.Library(self.root, self.base / "likes.json")
         self.clipfeed = self.serve(server.Server(("127.0.0.1", 0), server.Handler))
-        patch = unittest.mock.patch.object(analyze, "BASE", self.base)
-        patch.start()
-        self.addCleanup(patch.stop)
+        for patch in (unittest.mock.patch.object(analyze, "BASE", self.base),
+                      unittest.mock.patch.dict("os.environ", {"HOME": str(self.base)})):
+            patch.start()
+            self.addCleanup(patch.stop)
         FakeLLM.calls, FakeLLM.strict = [], False
         FakeLLM.models = ["Qwen3-8B-4bit", "Qwen3-VL-Embedding-2B", "Qwen3-VL-4B-Instruct-4bit"]
         self.llm = self.serve(ThreadingHTTPServer(("127.0.0.1", 0), FakeLLM))
@@ -226,6 +227,32 @@ class AnalyzeTest(unittest.TestCase):
         self.assertIn("Clipfeed ist unter http://127.0.0.1:1 nicht erreichbar", self.run_it("127.0.0.1:1")[1])
         self.assertIn("kein aktuelles Clipfeed", self.run_it(self.llm)[1])
         self.assertEqual(self.results(), [])
+
+    def test_key_from_omlx(self):
+        settings = self.base / ".omlx" / "settings.json"
+        settings.parent.mkdir()
+        for content, key, expected in [
+                ('{"auth": {"api_key": "geheim"}}', None, "Modell: Qwen3-VL"),
+                ('{"auth": {"api_key": "geheim"}}', "falsch", "Modell: Qwen3-VL"),
+                ('{"auth": {"api_key": "geheim"}}', "„geheim“", "Modell: Qwen3-VL"),
+                ('{"auth": {"api_key": "alt"}}', 12345, "lehnt den API-Key ab"),
+                ("{kaputt", "falsch", "lehnt den API-Key ab"),
+                ("[]", None, "verlangt einen API-Key")]:
+            settings.write_text(content)
+            self.configure(api_key=key)
+            out = self.run_it(self.clipfeed, "--force", "--limit", "1")[1]
+            self.assertIn(expected, out)
+            self.assertNotIn("geheim", out)
+        settings.write_text('{"auth": {"api_key": "geheim"}}')
+        self.assertEqual(analyzer.LLM("http://192.168.1.9:8000/v1").keys, [])  # fremder Rechner
+
+    def test_broken_config(self):
+        for content, expected in [('{\n"clipfeed": "x"\n"api_key": "y"}', "Fehler in Zeile 3"),
+                                  ('{}\n"api_key": "y"', "Fehler in Zeile 2"), ("[]", "{ }")]:
+            (self.base / "config.json").write_text(content)
+            code, out = self.run_it(self.clipfeed)
+            self.assertEqual(code, 1)
+            self.assertIn(expected, out)
 
     def test_address(self):
         for given, url in [("homelab", "http://homelab:8090"), ("192.168.1.5:9000", "http://192.168.1.5:9000"),

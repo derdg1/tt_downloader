@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from analyzer import LLM, AnalysisError, SetupError, Whisper, analyze, save_json
+from analyzer import LLM, AnalysisError, SetupError, Whisper, analyze, read_config, save_json
 
 BASE = Path(__file__).resolve().parent
 PORT = 8090  # Standard des Portainer-Stacks
@@ -84,9 +84,10 @@ def main(argv=None, transcribe=None):
 
     config_file = BASE / "config.json"
     try:
-        config = json.loads(config_file.read_text("utf-8"))
-    except FileNotFoundError:
-        config = {}
+        config = read_config(config_file)
+    except SetupError as error:
+        print("Fehler: %s" % error, file=sys.stderr)
+        return 1
     url = address(args.clipfeed) if args.clipfeed else config.get("clipfeed")
     if not url:
         parser.error("Beim ersten Mal die Adresse von Clipfeed angeben, z. B. ./analyze.sh homelab")
