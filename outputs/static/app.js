@@ -455,17 +455,13 @@ function paintBrowse() {
     return (folder === null || v.folder === folder) && words.every((w) => haystack.includes(w));
   });
   $("#count").textContent = found.length === 1 ? "1 Video" : found.length + " Videos";
-  paintJobs();
+  const missing = videos.filter((v) => !v.analysis).length;
+  $("#ai-status").textContent = missing ? missing + " noch nicht analysiert" : "Alle Videos analysiert";
   $("#grid").replaceChildren();
   addTiles();
 }
 
-/* ---------- Lokale KI-Analyse ---------- */
-
-let jobs = { current: null, waiting: [], next: 0 };
-let lastError = "";
-const errors = new Map();        // Video-ID -> Fehlermeldung
-let pollTimer = 0;
+/* ---------- Zusammenfassung ---------- */
 
 function openSheet() {
   $("#sheet").hidden = false;
@@ -477,8 +473,6 @@ function paintSheet() {
   const item = list[current];
   if ($("#sheet").hidden || !item) return;
   const { analysis } = item;
-  const running = jobs.current === item.id;
-  const waiting = jobs.waiting.includes(item.id);
   const nodes = [];
   if (analysis) {
     nodes.push(el("p", "", analysis.summary));
@@ -495,76 +489,16 @@ function paintSheet() {
       nodes.push(details);
     }
     nodes.push(el("p", "dim", "Erstellt mit " + analysis.model + ", kann Fehler enthalten."
-      + (analysis.transcript === null ? " Nur anhand der Bilder: Die Spracherkennung ist nicht eingerichtet." : "")));
-  } else if (!running && !waiting && !errors.has(item.id)) {
-    nodes.push(el("p", "", "Noch nicht analysiert. Die Analyse läuft komplett auf dem Rechner, auf dem Clipfeed gestartet ist."));
+      + (analysis.transcript === null ? " Ohne Gesprochenes: Die Spracherkennung war nicht eingerichtet." : "")));
+  } else {
+    nodes.push(el("p", "", "Noch nicht analysiert."),
+      el("p", "dim", "Starte ./analyze.sh auf dem Mac und lade danach diese Seite neu."));
   }
-  if (running) nodes.push(el("p", "dim", "Wird gerade analysiert. Das kann ein paar Minuten dauern."));
-  else if (waiting) nodes.push(el("p", "dim", "Wartet auf die Analyse."));
-  else if (errors.has(item.id)) nodes.push(el("p", "problem", errors.get(item.id)));
   $("#sheet-body").replaceChildren(...nodes);
-  $("#analyze").hidden = running || waiting;
-  $("#analyze").textContent = analysis ? "Neu analysieren" : "Video analysieren";
-}
-
-function paintJobs() {
-  const open = jobs.waiting.length + (jobs.current ? 1 : 0);
-  const missing = videos.filter((v) => !v.analysis).length;
-  $("#ai-status").textContent = open ? "Analyse läuft, noch " + open
-    : lastError || (missing ? missing + " noch nicht analysiert" : "Alle Videos analysiert");
-  $("#analyze-all").textContent = jobs.waiting.length ? "Anhalten" : "Alle analysieren";
-  $("#analyze-all").hidden = jobs.waiting.length ? false : Boolean(open) || !missing;
-}
-
-async function analyze(body) {
-  lastError = "";
-  if (body.id) errors.delete(body.id); else if (body.all) errors.clear();
-  try {
-    const response = await fetch("/api/analyze", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (!response.ok) throw new Error(response.status);
-  } catch {
-    lastError = "Server nicht erreichbar.";
-    if (body.id) errors.set(body.id, lastError);
-  }
-  await poll();
-}
-
-async function poll() {
-  clearTimeout(pollTimer);
-  try {
-    const response = await fetch("/api/analysis?since=" + jobs.next);
-    if (!response.ok) throw new Error(response.status);
-    jobs = await response.json();
-    for (const event of jobs.events) {
-      const item = videos.find((v) => v.id === event.id);
-      if (item && event.analysis) item.analysis = event.analysis;
-      if (event.error) {
-        errors.set(event.id, event.error);
-        lastError = event.error;
-      } else {
-        errors.delete(event.id);
-      }
-    }
-  } catch { /* beim nächsten Mal erneut versuchen */ }
-  // Offenen "Gesprochener Text" nicht bei jeder Abfrage zuklappen
-  const state = JSON.stringify([jobs.current, jobs.waiting.length, jobs.next]);
-  if (state !== poll.last || jobs.events?.length || lastError) {
-    poll.last = state;
-    paintSheet();
-  }
-  paintJobs();
-  clearTimeout(pollTimer);
-  if (jobs.current || jobs.waiting.length) pollTimer = setTimeout(poll, 2000);
+  $("#sheet").scrollTop = 0;
 }
 
 $("#close-sheet").addEventListener("click", closeSheet);
-$("#analyze").addEventListener("click", () => analyze({ id: list[current].id }));
-$("#analyze-all").addEventListener("click", () =>
-  analyze(jobs.waiting.length ? { cancel: true } : { all: true }));
 
 /* ---------- Start ---------- */
 
@@ -584,7 +518,6 @@ async function load() {
   mix = shuffle(videos);
   showTab(["mix", "new", "liked"].includes(tab) ? tab : "mix");
   if (!browse.hidden) paintBrowse();
-  poll();
 }
 $("#tabs").addEventListener("click", (event) => {
   const name = event.target.dataset.tab;
@@ -602,6 +535,7 @@ $("#query").addEventListener("input", () => {
 $("#rescan").addEventListener("click", load);
 empty.querySelector("button").addEventListener("click", load);
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) active()?.pause(); else play();
+  if (document.hidden) return active()?.pause();
+  play();
 });
 load();

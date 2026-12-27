@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Einrichtung ohne Rückfragen:  ./setup.sh [--ki] [VIDEOORDNER]
-#   --ki   richtet zusätzlich die lokale Videoanalyse ein (ffmpeg, Whisper, Prüfung von oMLX)
+#   --ki   richtet auf dem Mac zusätzlich die Videoanalyse mit oMLX ein (ffmpeg, Whisper)
 set -euo pipefail
 start_dir="$PWD"
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -44,7 +44,7 @@ with open("config.json", "w", encoding="utf-8") as f:
     json.dump(config, f, indent=2, ensure_ascii=False)
 PY
 fi
-chmod +x start.sh
+chmod +x start.sh analyze.sh
 
 if $ki; then
   if ! command -v ffmpeg >/dev/null; then
@@ -79,4 +79,8 @@ echo "Fertig. Videoordner:"
 python3 -c 'import json; print("  " + json.load(open("config.json", encoding="utf-8"))["video_dir"])'
 echo "Starten:            ./start.sh"
 echo "Auch fürs Handy:    ./start.sh --lan"
-$ki || echo "KI-Analyse:         ./setup.sh --ki"
+if $ki; then
+  echo "Videos analysieren: ./analyze.sh nutzer@nuc:/mnt/ssd/videos"
+else
+  echo "KI-Analyse (Mac):   ./setup.sh --ki"
+fi

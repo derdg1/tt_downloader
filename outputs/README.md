@@ -15,7 +15,7 @@ Unter Windows ohne Bash: `python server.py --dir "C:\Pfad\zu\Videos"`
 **Am Handy:** mit `./start.sh --lan` starten und die angezeigte Adresse im selben WLAN öffnen.
 Es gibt kein Passwort: Jeder im selben Netz kann die Videos dann ansehen.
 
-Optionen: `--dir ORDNER`, `--port 9000`, `--lan`, `--model NAME`, `--llm-url ADRESSE`
+Optionen: `--dir ORDNER`, `--port 9000`, `--lan`
 
 ## Bedienung
 
@@ -33,39 +33,48 @@ Die Lupe öffnet die Übersicht mit Suche und Ordnerfilter. Ein Tipp auf den Aut
 
 ## Videos mit lokaler KI zusammenfassen
 
-Voraussetzung ist [oMLX](https://github.com/jundot/omlx) auf einem Mac mit Apple-Chip, gestartet und
-mit einem geladenen Modell, das **Bilder versteht** (z. B. aus den Reihen Qwen-VL, Qwen3.5 oder Gemma 3).
+Die Analyse läuft auf einem Mac mit [oMLX](https://github.com/jundot/omlx). Liegen die Videos auf einem anderen
+Rechner, z. B. einem NUC, holt der Mac sie einzeln über SSH und schreibt das Ergebnis neben das Video. Clipfeed zeigt
+es unter „Inhalt“ und findet Videos damit auch nach ihrem Inhalt. Alles bleibt im eigenen Netz.
+
+**Einmalig auf dem Mac:**
 
 ```bash
-./setup.sh --ki            # einmalig: ffmpeg, Spracherkennung (rund 0,5 GB), Prüfung von oMLX
-./start.sh
+git clone https://github.com/derdg1/tt_downloader && cd tt_downloader/outputs
+./setup.sh --ki                 # ffmpeg, Spracherkennung (rund 0,5 GB), Prüfung von oMLX
+ssh-copy-id nutzer@nuc          # Anmeldung ohne Passwort; ohne Schlüssel vorher: ssh-keygen
 ```
 
-Der Knopf „Inhalt“ zeigt Zusammenfassung, Schlagwörter und den gesprochenen Text eines Videos.
-„Alle analysieren“ in der Übersicht (Lupe) arbeitet alle noch offenen Videos nacheinander ab.
-Danach findet die Suche Videos auch nach ihrem Inhalt.
+In oMLX muss ein Modell geladen sein, das **Bilder versteht** (z. B. aus den Reihen Qwen-VL, Qwen3.5 oder Gemma 3).
 
-So läuft die Analyse: ffmpeg entnimmt sechs Standbilder, Whisper schreibt Gesprochenes mit, und das
-Modell in oMLX fasst beides zusammen. Internet braucht nur die Einrichtung; die Videos verlassen den
-Rechner nicht.
+**Analysieren:**
 
-Einstellungen in `config.json`, alle optional:
+```bash
+./analyze.sh nutzer@nuc:/mnt/ssd/videos --limit 3   # erster Versuch mit drei Videos
+./analyze.sh                                        # alle offenen, der Ordner ist gemerkt
+```
+
+Der Befehl bearbeitet nur Videos ohne Ergebnis. Abbrechen mit Strg+C, ein neuer Start macht dort weiter. `--force`
+analysiert alle neu. Ein lokaler Ordner geht ebenso: `./analyze.sh ~/Movies`. Danach die Seite neu laden.
+
+Der SSH-Benutzer braucht **Schreibrecht** im Videoordner. Auf dem Rechner mit den Videos wird GNU `find` benötigt,
+wie bei jedem üblichen Linux.
+
+**Wo die Ergebnisse liegen:** neben dem Video, z. B. `pasta.mp4.clipfeed.json`:
 
 ```json
-{
-  "video_dir": "/pfad/zu/videos",
-  "model": "Name des Modells in oMLX",
-  "api_key": "nur falls in oMLX eingestellt",
-  "llm_url": "http://127.0.0.1:8000/v1"
-}
+{"version": 1, "summary": "…", "tags": ["…"], "transcript": "…", "model": "…", "size": 12345678, "created": "…"}
 ```
 
-- **Modellwahl:** Ohne `model` nimmt Clipfeed das erste Modell, dessen Name auf Bildverständnis
-  hindeutet. Trage bei `model` kein reines Textmodell ein: Es könnte Inhalte erfinden.
-- **Grenzen:** Das Modell sieht nur sechs Bilder und höchstens die ersten 6000 Zeichen des Gesprochenen.
-  Bei langen Videos fehlt daher Inhalt, und Fehler sind möglich.
-- Ohne Whisper funktioniert die Analyse auch, dann nur anhand der Bilder.
-- Andere lokale Server mit OpenAI-kompatibler Schnittstelle gehen über `llm_url` ebenso.
+So wandern sie beim Verschieben und Sichern mit. Beim Umbenennen des Videos die Datei mit umbenennen. Passt `size`
+nicht mehr zum Video, gilt es als nicht analysiert.
+
+**Einstellungen** in `config.json` auf dem Mac, alle optional: `"model"` (sonst das erste Modell, dessen Name auf
+Bildverständnis hindeutet; bei einem reinen Textmodell drohen erfundene Inhalte), `"api_key"` (falls in oMLX
+eingestellt), `"llm_url"` (sonst `http://127.0.0.1:8000/v1`).
+
+**Grenzen:** Das Modell sieht nur sechs Standbilder und höchstens die ersten 6000 Zeichen des Gesprochenen. Bei langen
+Videos fehlt daher Inhalt, und Fehler sind möglich. Ohne Whisper zählen nur die Bilder.
 
 ## Als Container mit Portainer
 
@@ -87,8 +96,6 @@ Darunter bei „Environment variables“ eintragen:
 | `VIDEO_DIR` | **Pflicht:** Videoordner auf dem Docker-Rechner, z. B. `/volume1/videos` |
 | `PORT` | Port, Standard `8090`: `http://IP-DES-RECHNERS:8090` |
 | `HOSTS` | Rechnernamen, über die du die Seite öffnest, z. B. `nas.local`. Bei IP-Adressen nicht nötig |
-| `LLM_URL` | Adresse von oMLX, z. B. `http://192.168.1.20:8000/v1`. Standard ist der Docker-Rechner selbst |
-| `MODEL`, `API_KEY` | wie `model` und `api_key` in `config.json` |
 
 Zuerst muss das Image öffentlich sein: GitHub → Profil → Packages → `tt_downloader` → Package settings →
 Change visibility → Public. Alternativ in Portainer unter Registries `ghcr.io` mit GitHub-Benutzername und
@@ -116,9 +123,9 @@ GitHub unter Settings → Secrets and variables → Actions als `PORTAINER_WEBHO
 ihn nach jedem neuen Image auf. Dazu muss Portainer aus dem Internet erreichbar sein. Sonst in Portainer beim
 Stack „Pull and redeploy“ mit „Re-pull image“ nutzen.
 
-- oMLX läuft nicht im Container, sondern weiter auf dem Mac, und muss dort Anfragen aus dem Netz annehmen.
+- Die Analyse läuft nicht im Container, sondern mit `./analyze.sh` auf dem Mac.
 - Der Container läuft als Benutzer 1000 und braucht Leserechte auf den Videos. Er kann sie nicht verändern.
-- Likes, Analysen und das Whisper-Modell (rund 0,5 GB, geladen bei der ersten Analyse) liegen im Volume `data`.
+- Likes und Vorschaubilder liegen im Volume `data`, die Analysen neben den Videos.
 - Es gibt kein Passwort. Gib den Port nicht ins Internet frei.
 
 ## Gut zu wissen
@@ -129,6 +136,6 @@ Stack „Pull and redeploy“ mit „Re-pull image“ nutzen.
   H.264 in MP4 läuft überall.
 - Mit ffmpeg erzeugt Clipfeed nach dem Start im Hintergrund kleine Vorschaubilder (Ordner `thumbs`).
   Ohne ffmpeg bleiben die Kacheln der Übersicht leer.
-- Likes stehen in `likes.json`, Analysen in `analysis.json`. Die Videodateien werden nie verändert.
+- Likes stehen in `likes.json`. Die Videodateien werden nie verändert.
 
 Tests: `python3 -m unittest discover tests`

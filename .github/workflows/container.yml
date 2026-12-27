@@ -51,12 +51,12 @@ jobs:
       - name: Starttest
         run: |
           mkdir videos && touch videos/test.mp4
+          echo '{"summary":"Kurz.","tags":[],"size":0}' > videos/test.mp4.clipfeed.json
           docker run -d --name clipfeed -p 8080:8080 -v "$PWD/videos:/videos:ro" clipfeed:test
           for _ in $(seq 20); do curl -fs localhost:8080/ >/dev/null && break; sleep 1; done
-          curl -fsS localhost:8080/api/videos | tee /dev/stderr | grep -q '"title": "test"'
+          curl -fsS localhost:8080/api/videos | tee /dev/stderr | grep -q '"summary": "Kurz."'
           id=$(curl -fsS localhost:8080/api/videos | jq -r '.videos[0].id')
           curl -fsS -H 'Content-Type: application/json' -d "{\"id\":\"$id\",\"liked\":true}" localhost:8080/api/like
-          docker exec clipfeed python -c "import faster_whisper"
           docker exec clipfeed ffmpeg -version | head -1
           docker stop clipfeed
           test "$(docker inspect -f '{{.State.ExitCode}}' clipfeed)" = 0

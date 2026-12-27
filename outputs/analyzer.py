@@ -1,17 +1,17 @@
-"""Videos lokal analysieren: ffmpeg (Bilder) + Whisper (Sprache) + oMLX (LLM).
+"""Videos lokal analysieren: ffmpeg (Bilder) + Whisper (Sprache) + LLM.
 
-Das LLM wird über die OpenAI-kompatible Schnittstelle angesprochen, standardmäßig
-auf diesem Rechner. Andere lokale Server mit dieser Schnittstelle gehen ebenso.
+Das LLM läuft in oMLX oder einem anderen Server mit OpenAI-kompatibler Schnittstelle.
+Das Ergebnis liegt als `<Videodatei>.clipfeed.json` neben dem Video: analyze.py schreibt
+es auf dem Mac, server.py liest es.
 """
 import base64
 import json
 import os
 import re
 import subprocess
-import threading
 import urllib.error
 import urllib.request
-from collections import deque
+from datetime import datetime, timezone
 
 LLM_URL = "http://127.0.0.1:8000/v1"  # Standard von oMLX
 # Namen, an denen man Modelle mit Bildverständnis meist erkennt
@@ -20,8 +20,9 @@ NOT_CHAT = re.compile(r"embed|rerank|whisper|ocr|tts", re.I)
 WHISPER_MODEL = "small"
 FRAMES = 6
 MAX_TRANSCRIPT = 6000  # Zeichen, die ans LLM gehen; gespeichert wird alles
+SUFFIX = ".clipfeed.json"
 
-PROMPT = """Du siehst {count} Standbilder aus einem Video in zeitlicher Reihenfolge.
+PROMPT = """{images}
 Dateititel: {title}
 {speech}
 
@@ -116,12 +117,10 @@ class Whisper:
         if self.model is None:
             try:
                 from faster_whisper import WhisperModel
-                # Das Modell lädt sonst setup.sh. Im Container gibt es das nicht, dort
-                # wird es beim ersten Mal ins Datenvolume geladen.
-                offline = os.environ.get("CLIPFEED_WHISPER_DOWNLOAD") != "1"
+                # Nur lokal: Das Modell lädt setup.sh, hier wird nichts heruntergeladen.
                 self.model = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8",
                                           cpu_threads=max(1, (os.cpu_count() or 2) // 2),
-                                          local_files_only=offline)
+                                          local_files_only=True)
             except Exception as error:
                 print("Spracherkennung nicht verfügbar: %s" % error, flush=True)
                 self.model = False
@@ -146,6 +145,16 @@ def parse_answer(text):
     if not summary:
         raise AnalysisError("Das Modell hat keine brauchbare Antwort geliefert.")
     return summary, list(dict.fromkeys(t for t in tags if t))[:6]
+
+
+def build_prompt(images, title, transcript):
+    if transcript:
+        speech = "Gesprochenes im Video:\n\"\"\"\n%s\n\"\"\"" % transcript[:MAX_TRANSCRIPT]
+    elif transcript == "":
+        speech = "Im Video wird nicht gesprochen."
+    else:
+        speech = "Ob im Video gesprochen wird, ist nicht bekannt."
+    return PROMPT.format(images=images, title=title, speech=speech)
 
 
 class LLM:
@@ -200,16 +209,11 @@ class LLM:
                          "Vorhanden: %s" % (problem, ", ".join(names) or "keine"))
 
     def summarize(self, model, title, transcript, frames):
-        if transcript:
-            speech = "Gesprochenes im Video:\n\"\"\"\n%s\n\"\"\"" % transcript[:MAX_TRANSCRIPT]
-        elif transcript == "":
-            speech = "Im Video wird nicht gesprochen."
-        else:
-            speech = "Ob im Video gesprochen wird, ist nicht bekannt."
         content = [{"type": "image_url", "image_url": {
             "url": "data:image/jpeg;base64," + base64.b64encode(f).decode()}} for f in frames]
-        content.append({"type": "text", "text": PROMPT.format(
-            count=len(frames), title=title, speech=speech)})
+        content.append({"type": "text", "text": build_prompt(
+            "Du siehst %d Standbilder aus einem Video in zeitlicher Reihenfolge." % len(frames),
+            title, transcript)})
         answer = self.request("/chat/completions", {
             "model": model,
             "stream": False,
@@ -225,86 +229,30 @@ class LLM:
         return parse_answer(text)
 
 
-class Analyzer:
-    """Arbeitet eine Warteschlange nacheinander ab und speichert die Ergebnisse."""
-
-    def __init__(self, store, llm=None, transcribe=None):
-        self.store = store
-        self.llm = llm or LLM()
-        self.transcribe = transcribe or Whisper()
-        self.cond = threading.Condition()
-        self.queue = deque()   # (id, Pfad, Titel)
-        self.current = None
-        self.events = []       # abgeschlossene Aufträge, fortlaufend
-        try:
-            self.results = json.loads(store.read_text("utf-8"))
-        except FileNotFoundError:
-            self.results = {}
-        threading.Thread(target=self.work, daemon=True).start()
-
-    def get(self, key, mtime):
-        """Ergebnis, sofern die Datei seitdem nicht verändert wurde."""
-        with self.cond:
-            result = self.results.get(key)
-        return public(result) if result and result["mtime"] == mtime else None
-
-    def add(self, jobs):
-        with self.cond:
-            busy = {job[0] for job in self.queue} | {self.current}
-            self.queue.extend(job for job in jobs if job[0] not in busy)
-            self.cond.notify()
-
-    def cancel(self):
-        """Wartende Aufträge verwerfen; der laufende wird noch fertig."""
-        with self.cond:
-            self.queue.clear()
-
-    def status(self, since):
-        with self.cond:
-            if since > len(self.events):  # Server wurde neu gestartet
-                since = 0
-            waiting = [job[0] for job in self.queue]
-            return {"current": self.current, "waiting": waiting,
-                    "next": len(self.events), "events": self.events[since:]}
-
-    def work(self):
-        while True:
-            with self.cond:
-                self.current = None
-                while not self.queue:
-                    self.cond.wait()
-                key, path, title = self.queue.popleft()
-                self.current = key
-            result, message, fatal = None, None, False
-            try:
-                result = self.analyze(path, title)
-            except AnalysisError as error:
-                message, fatal = str(error), isinstance(error, SetupError)
-            except FileNotFoundError:
-                message = "Die Datei gibt es nicht mehr."
-            except Exception as error:  # der Arbeiter darf nie sterben
-                message = "Unerwarteter Fehler: %s" % error
-            with self.cond:
-                if result:
-                    self.results[key] = result
-                    try:
-                        save_json(self.store, self.results)
-                    except OSError as error:
-                        message = "Ergebnis nicht gespeichert: %s" % error
-                if fatal:
-                    self.queue.clear()
-                self.events.append({"id": key, "analysis": public(result), "error": message})
-
-    def analyze(self, path, title):
-        mtime = path.stat().st_mtime
-        model = self.llm.pick_model()  # zuerst: scheitert schnell, wenn oMLX nicht läuft
-        duration, has_audio = probe(path)
-        frames = extract_frames(path, duration)
-        transcript = self.transcribe(path) if has_audio else ""
-        summary, tags = self.llm.summarize(model, title, transcript, frames)
-        return {"summary": summary, "tags": tags, "transcript": transcript,
-                "model": model, "mtime": mtime}
+def analyze(path, title, model, llm, transcribe):
+    """Ein Video analysieren; liefert den Inhalt der Ergebnisdatei."""
+    size = path.stat().st_size
+    duration, has_audio = probe(path)
+    frames = extract_frames(path, duration)
+    transcript = transcribe(path) if has_audio else ""
+    summary, tags = llm.summarize(model, title, transcript, frames)
+    return {"version": 1, "summary": summary, "tags": tags, "transcript": transcript,
+            "model": model, "size": size,
+            "created": datetime.now(timezone.utc).isoformat(timespec="seconds")}
 
 
-def public(result):
-    return result and {k: result[k] for k in ("summary", "tags", "transcript", "model")}
+def parse_result(raw, size):
+    """Ergebnisdatei prüfen: Felder für die App oder None, wenn sie nicht zum Video passt."""
+    try:
+        data = json.loads(raw)
+        summary, tags = data["summary"], data["tags"]
+        transcript, model = data.get("transcript"), data.get("model")
+        if data["size"] != size or not isinstance(summary, str) or not summary:
+            return None
+        if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
+            return None
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return {"summary": summary, "tags": tags,
+            "transcript": transcript if isinstance(transcript, str) else None,
+            "model": model if isinstance(model, str) else "unbekanntem Modell"}
