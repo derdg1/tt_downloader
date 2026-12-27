@@ -56,7 +56,8 @@ if $ki; then
   fi
 
   echo "Richte Spracherkennung ein ..."
-  if ! { python3 -m venv .venv && .venv/bin/pip install -q faster-whisper &&
+  # av<19: faster-whisper 1.2.1 kommt mit PyAV 19 nicht zurecht (SYSTRAN/faster-whisper#1589)
+  if ! { python3 -m venv .venv && .venv/bin/pip install -q faster-whisper "av<19" &&
          .venv/bin/python -c 'import analyzer, faster_whisper
 faster_whisper.download_model(analyzer.WHISPER_MODEL)'; }; then
     echo "Hinweis: Spracherkennung nicht eingerichtet. Die Analyse nutzt dann nur die Bilder." >&2
