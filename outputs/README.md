@@ -15,7 +15,7 @@ Unter Windows ohne Bash: `python server.py --dir "C:\Pfad\zu\Videos"`
 **Am Handy:** mit `./start.sh --lan` starten und die angezeigte Adresse im selben WLAN öffnen.
 Es gibt kein Passwort: Jeder im selben Netz kann die Videos dann ansehen.
 
-Optionen: `--dir ORDNER`, `--port 9000`, `--lan`, `--model NAME`, `--llm-url ADRESSE`
+Optionen: `--dir ORDNER`, `--port 9000`, `--lan`
 
 ## Bedienung
 
@@ -33,46 +33,48 @@ Die Lupe öffnet die Übersicht mit Suche und Ordnerfilter. Ein Tipp auf den Aut
 
 ## Videos mit lokaler KI zusammenfassen
 
-Die Zusammenfassung schreibt **Apple Intelligence** auf dem iPhone. Der Server, z. B. ein NUC, bereitet die
-Videos vor: Er setzt sechs Standbilder zu einem Bild zusammen und schreibt mit Whisper Gesprochenes mit.
-Ein Kurzbefehl holt beides ab, liest eingeblendeten Text aus dem Bild, lässt das Modell auf dem iPhone antworten
-und schickt das Ergebnis zurück. Danach sehen es alle Geräte, und die Suche findet Videos auch nach ihrem Inhalt.
+Die Analyse läuft auf einem Mac mit [oMLX](https://github.com/jundot/omlx). Liegen die Videos auf einem anderen
+Rechner, z. B. einem NUC, holt der Mac sie einzeln über SSH und schreibt das Ergebnis neben das Video. Clipfeed zeigt
+es unter „Inhalt“ und findet Videos damit auch nach ihrem Inhalt. Alles bleibt im eigenen Netz.
 
-Voraussetzung: iOS 26 oder neuer und ein iPhone mit eingeschaltetem Apple Intelligence (ab iPhone 15 Pro).
-Auf dem Server ist im Container alles Nötige enthalten. Ohne Container richtet `./setup.sh --ki` ffmpeg und
-Whisper ein.
+**Einmalig auf dem Mac:**
 
-**Kurzbefehl einmalig anlegen** (Name genau `Clipfeed`; je nach iOS-Version heißen Felder etwas anders):
+```bash
+git clone https://github.com/derdg1/tt_downloader && cd tt_downloader/outputs
+./setup.sh --ki                 # ffmpeg, Spracherkennung (rund 0,5 GB), Prüfung von oMLX
+ssh-copy-id nutzer@nuc          # Anmeldung ohne Passwort; ohne Schlüssel vorher: ssh-keygen
+```
 
-1. „Text teilen“: *Kurzbefehleingabe*, nach neuen Zeilen
-2. „Mit jedem wiederholen“: der geteilte Text. Die Schritte 3 bis 7 kommen in die Schleife.
-3. „Inhalte von URL abrufen“: *Wiederholungsobjekt*, direkt dahinter `/prompt-ohne-bild`
-4. „Inhalte von URL abrufen“: *Wiederholungsobjekt*, dahinter `/bild.jpg`
-5. „Text aus Bild extrahieren“: Ergebnis aus 4
-6. „Modell verwenden“: Modell „Auf dem Gerät“, Anfrage: Ergebnis aus 3, direkt dahinter das aus 5, Ausgabe: Text
-7. „Inhalte von URL abrufen“: *Wiederholungsobjekt*, dahinter `/ergebnis`, Methode POST, Anfrage als JSON,
-   Textfeld mit dem Schlüssel `text` und der Antwort aus 6 als Wert
+In oMLX muss ein Modell geladen sein, das **Bilder versteht** (z. B. aus den Reihen Qwen-VL, Qwen3.5 oder Gemma 3).
 
-**Benutzen:** In der Übersicht (Lupe) „Alle vorbereiten“, danach „Zusammenfassen“: Das iPhone arbeitet bis zu
-20 Videos nacheinander ab. Bei Bedarf geht es auch einzeln: „Inhalt“ öffnen, das
-Video wird sofort vorbereitet, dann „Auf dem iPhone zusammenfassen“. Lass das iPhone dabei entsperrt und die
-Kurzbefehle-App offen; es muss den Server im WLAN erreichen.
+**Analysieren:**
 
-**Mit oder ohne Bilder:** So eingerichtet kennt das Modell Titel, Gesprochenes und eingeblendeten Text, aber nicht,
-was zu sehen ist. Bei Videos ohne Sprache und Text bleibt die Zusammenfassung dünn. Ab iOS 27 versteht das Modell
-auf dem iPhone grundsätzlich Bilder. Ob die Aktion „Modell verwenden“ das nutzt, zeigt ein Test: ein Kurzbefehl nur
-mit dieser Aktion, Modell „Auf dem Gerät“, Anfrage „Was ist zu sehen?“ und ein Foto dahinter.
+```bash
+./analyze.sh nutzer@nuc:/mnt/ssd/videos --limit 3   # erster Versuch mit drei Videos
+./analyze.sh                                        # alle offenen, der Ordner ist gemerkt
+```
 
-- Beschreibt es das Foto richtig: in Schritt 3 `/prompt` verwenden, Schritt 5 weglassen und in Schritt 6 statt des
-  Textes das Bild aus 4 einsetzen.
-- Sonst bei der Einrichtung oben bleiben. Mit dem Modell „Cloud“ gehen Bilder ebenfalls, dann aber über Apples Server.
+Der Befehl bearbeitet nur Videos ohne Ergebnis. Abbrechen mit Strg+C, ein neuer Start macht dort weiter. `--force`
+analysiert alle neu. Ein lokaler Ordner geht ebenso: `./analyze.sh ~/Movies`. Danach die Seite neu laden.
 
-**Stattdessen oMLX auf einem Mac:** In `config.json` `"llm_url": "http://127.0.0.1:8000/v1"` eintragen (im
-Portainer-Stack `LLM_URL`). Dann analysiert der Server alle Videos ohne iPhone. Optional sind `"model"` (muss
-Bilder verstehen, sonst drohen erfundene Inhalte) und `"api_key"`.
+Der SSH-Benutzer braucht **Schreibrecht** im Videoordner. Auf dem Rechner mit den Videos wird GNU `find` benötigt,
+wie bei jedem üblichen Linux.
 
-**Grenzen:** Berücksichtigt werden nur sechs Standbilder und der Anfang des Gesprochenen (iPhone 4000, oMLX 6000
-Zeichen). Bei langen Videos fehlt daher Inhalt, und Fehler sind möglich.
+**Wo die Ergebnisse liegen:** neben dem Video, z. B. `pasta.mp4.clipfeed.json`:
+
+```json
+{"version": 1, "summary": "…", "tags": ["…"], "transcript": "…", "model": "…", "size": 12345678, "created": "…"}
+```
+
+So wandern sie beim Verschieben und Sichern mit. Beim Umbenennen des Videos die Datei mit umbenennen. Passt `size`
+nicht mehr zum Video, gilt es als nicht analysiert.
+
+**Einstellungen** in `config.json` auf dem Mac, alle optional: `"model"` (sonst das erste Modell, dessen Name auf
+Bildverständnis hindeutet; bei einem reinen Textmodell drohen erfundene Inhalte), `"api_key"` (falls in oMLX
+eingestellt), `"llm_url"` (sonst `http://127.0.0.1:8000/v1`).
+
+**Grenzen:** Das Modell sieht nur sechs Standbilder und höchstens die ersten 6000 Zeichen des Gesprochenen. Bei langen
+Videos fehlt daher Inhalt, und Fehler sind möglich. Ohne Whisper zählen nur die Bilder.
 
 ## Als Container mit Portainer
 
@@ -94,8 +96,6 @@ Darunter bei „Environment variables“ eintragen:
 | `VIDEO_DIR` | **Pflicht:** Videoordner auf dem Docker-Rechner, z. B. `/volume1/videos` |
 | `PORT` | Port, Standard `8090`: `http://IP-DES-RECHNERS:8090` |
 | `HOSTS` | Rechnernamen, über die du die Seite öffnest, z. B. `nas.local`. Bei IP-Adressen nicht nötig |
-| `LLM_URL` | leer lassen für die Analyse auf dem iPhone. Nur für oMLX setzen, z. B. `http://192.168.1.20:8000/v1` |
-| `MODEL`, `API_KEY` | wie `model` und `api_key` in `config.json` |
 
 Zuerst muss das Image öffentlich sein: GitHub → Profil → Packages → `tt_downloader` → Package settings →
 Change visibility → Public. Alternativ in Portainer unter Registries `ghcr.io` mit GitHub-Benutzername und
@@ -123,9 +123,9 @@ GitHub unter Settings → Secrets and variables → Actions als `PORTAINER_WEBHO
 ihn nach jedem neuen Image auf. Dazu muss Portainer aus dem Internet erreichbar sein. Sonst in Portainer beim
 Stack „Pull and redeploy“ mit „Re-pull image“ nutzen.
 
-- Falls du oMLX nutzt: Es läuft weiter auf dem Mac und muss dort Anfragen aus dem Netz annehmen.
+- Die Analyse läuft nicht im Container, sondern mit `./analyze.sh` auf dem Mac.
 - Der Container läuft als Benutzer 1000 und braucht Leserechte auf den Videos. Er kann sie nicht verändern.
-- Likes, Analysen und das Whisper-Modell (rund 0,5 GB, geladen bei der ersten Analyse) liegen im Volume `data`.
+- Likes und Vorschaubilder liegen im Volume `data`, die Analysen neben den Videos.
 - Es gibt kein Passwort. Gib den Port nicht ins Internet frei.
 
 ## Gut zu wissen
@@ -136,6 +136,6 @@ Stack „Pull and redeploy“ mit „Re-pull image“ nutzen.
   H.264 in MP4 läuft überall.
 - Mit ffmpeg erzeugt Clipfeed nach dem Start im Hintergrund kleine Vorschaubilder (Ordner `thumbs`).
   Ohne ffmpeg bleiben die Kacheln der Übersicht leer.
-- Likes stehen in `likes.json`, Analysen in `analysis.json`. Die Videodateien werden nie verändert.
+- Likes stehen in `likes.json`. Die Videodateien werden nie verändert.
 
 Tests: `python3 -m unittest discover tests`

@@ -15,9 +15,9 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
-from analyzer import LLM, AnalysisError, Analyzer, contact_sheet, save_json, thumbnail
+from analyzer import SUFFIX, AnalysisError, parse_result, save_json, thumbnail
 
 BASE = Path(__file__).resolve().parent
 STATIC = {
@@ -54,11 +54,10 @@ def read_sidecar(video):
 
 
 class Thumbnails:
-    """Bilder einmal mit ffmpeg erzeugen und im Datenordner behalten."""
+    """Vorschaubilder einmal mit ffmpeg erzeugen und im Datenordner behalten."""
 
-    def __init__(self, folder, make=None):
+    def __init__(self, folder):
         self.folder = Path(folder)
-        self.make = make or thumbnail
         self.slots = threading.Semaphore(2)  # den Rechner nicht überlasten
         self.lock = threading.Lock()
         self.busy = {}
@@ -78,7 +77,7 @@ class Thumbnails:
                     return None
             try:
                 with self.slots:
-                    data = self.make(path)
+                    data = thumbnail(path)
             except AnalysisError:
                 data = None
             if not data:
@@ -92,13 +91,12 @@ class Thumbnails:
 
 
 class Library:
-    def __init__(self, root, likes_file, analyzer):
+    def __init__(self, root, likes_file):
         self.root = Path(root).expanduser().resolve()
         self.likes_file = Path(likes_file)
-        self.analyzer = analyzer
         self.thumbs = Thumbnails(self.likes_file.parent / "thumbs")
-        self.sheets = Thumbnails(self.likes_file.parent / "sheets", contact_sheet)
         self.sidecars = {}  # Pfad -> (Änderungszeit, Titel, Autor)
+        self.results = {}   # Pfad -> (Änderungszeit, Größe, Analyse)
         self.lock = threading.Lock()
         self.files = {}
         try:
@@ -124,15 +122,15 @@ class Library:
                 title, author = self.sidecar(path) if path.stem + ".info.json" in present else ("", "")
                 parent = "" if rel.parent == Path(".") else rel.parent.as_posix()
                 title = printable(title or path.stem)
-                files[key] = (path, title)
+                files[key] = path
                 videos.append({
                     "id": key,
                     "title": title,
                     "author": printable(author or rel.parent.name or self.root.name),
                     "folder": printable(parent),
                     "mtime": stat.st_mtime,
-                    "analysis": self.analyzer.get(key, stat.st_mtime),
-                    "ready": self.analyzer.ready(key, stat.st_mtime),
+                    "analysis": (self.analysis(path, stat.st_size)
+                                 if name + SUFFIX in present else None),
                 })
         videos.sort(key=lambda v: v["mtime"], reverse=True)
         with self.lock:
@@ -152,11 +150,23 @@ class Library:
             known = self.sidecars[video] = (mtime, *read_sidecar(video))
         return known[1:]
 
+    def analysis(self, video, size):
+        """Vom Mac geschriebenes Ergebnis; unveränderte Dateien werden nicht erneut gelesen."""
+        file = video.with_name(video.name + SUFFIX)
+        try:
+            mtime = file.stat().st_mtime_ns
+            known = self.results.get(video)
+            if not known or known[:2] != (mtime, size):
+                known = self.results[video] = (mtime, size, parse_result(file.read_bytes(), size))
+        except OSError:
+            return None
+        return known[2]
+
     def warm_up(self):
         """Vorschaubilder im Hintergrund erzeugen, neueste zuerst."""
         with self.lock:
             files = list(self.files.items())
-        for key, (path, _) in files:
+        for key, path in files:
             try:
                 self.thumbs.get(key, path)
             except OSError:
@@ -164,26 +174,7 @@ class Library:
 
     def path(self, key):
         with self.lock:
-            return self.files.get(key, (None,))[0]
-
-    def analyze(self, key):
-        with self.lock:
-            if key not in self.files:
-                return False
-            job = (key, *self.files[key])
-        self.analyzer.add_first(job)
-        return True
-
-    def item(self, key):
-        """(Pfad, Titel) oder (None, "")"""
-        with self.lock:
-            return self.files.get(key, (None, ""))
-
-    def analyze_missing(self):
-        missing = [v["id"] for v in self.scan() if not v["analysis" if self.analyzer.llm else "ready"]]
-        with self.lock:
-            jobs = [(key, *self.files[key]) for key in missing if key in self.files]
-        self.analyzer.add(jobs)
+            return self.files.get(key)
 
     def like(self, key, liked):
         with self.lock:
@@ -271,48 +262,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, (BASE / "static" / name).read_bytes(), ctype)
         if path == "/api/videos":
             return self.json({"root": printable(str(self.library.root)),
-                              "phone": self.library.analyzer.llm is None,
                               "videos": self.library.scan()})
-        if path == "/api/analysis":
-            since = parse_qs(urlsplit(self.path).query).get("since", ["0"])[0]
-            return self.json(self.library.analyzer.status(int(since) if since.isdecimal() else 0))
         if path.startswith("/media/"):
             return self.media(path[len("/media/"):])
         if path.startswith("/thumb/"):
-            return self.image(self.library.thumbs, path[len("/thumb/"):])
-        if path.startswith("/api/phone/"):
-            return self.phone(path[len("/api/phone/"):])
+            return self.thumb(path[len("/thumb/"):])
         self.reply(404, b"Nicht gefunden")
 
     do_HEAD = do_GET
 
-    def phone(self, rest):
-        """Für den Kurzbefehl: <id>/prompt, <id>/prompt-ohne-bild, <id>/bild.jpg"""
-        key, _, what = rest.partition("/")
-        path, title = self.library.item(key)
-        if path and what in ("prompt", "prompt-ohne-bild"):
-            text = self.library.analyzer.prompt(key, title, what == "prompt")
-            return self.reply(200, text.encode())
-        if path and what == "bild.jpg":
-            return self.image(self.library.sheets, key)
-        self.reply(404, b"Nicht gefunden")
-
-    def phone_answer(self, key, data):
-        path = self.library.path(key)
-        if path is None:
-            return self.reply(404, b"Nicht gefunden")
-        try:
-            self.library.analyzer.finish(key, path.stat().st_mtime, data["text"])
-        except AnalysisError as error:
-            return self.reply(422, str(error).encode())
-        except OSError:
-            return self.reply(500, b"Ergebnis nicht gespeichert")
-        self.reply(200, b"Gespeichert. Zurueck zu Clipfeed.")
-
-    def image(self, store, key):
+    def thumb(self, key):
         path = self.library.path(key)
         try:
-            data = store.get(key, path) if path else None
+            data = self.library.thumbs.get(key, path) if path else None
         except OSError:
             data = None
         if data is None:
@@ -358,41 +320,22 @@ class Handler(BaseHTTPRequestHandler):
         is_json = self.headers.get_content_type() == "application/json"
         length = self.headers.get("Content-Length", "")
         if (not host_allowed(self.headers.get("Host"), self.hosts) or not is_json
-                or not length.isdigit() or int(length) > 65536):
+                or not length.isdigit() or int(length) > 4096):
             self.close_connection = True
             return self.reply(400, b"Ungueltige Anfrage")
         raw = self.rfile.read(int(length))
-        phone = re.fullmatch(r"/api/phone/(\w+)/ergebnis", self.path)
-        if not phone and self.path not in ("/api/like", "/api/analyze"):
+        if self.path != "/api/like":
             return self.reply(404, b"Nicht gefunden")
         try:
             data = json.loads(raw)
-            if phone:
-                if not isinstance(data["text"], str):
-                    raise TypeError
-                return self.phone_answer(phone.group(1), data)
-            if self.path == "/api/analyze":
-                return self.analyze(data)
             key, liked = data["id"], data["liked"]
             if not isinstance(key, str) or not isinstance(liked, bool):
                 raise TypeError
-        except (ValueError, KeyError, TypeError, AttributeError):
+        except (ValueError, KeyError, TypeError):
             return self.reply(400, b"Ungueltige Anfrage")
         if not self.library.like(key, liked):
             return self.reply(404, b"Nicht gefunden")
         self.json({"liked": liked})
-
-
-    def analyze(self, data):
-        """{"id": ...} = ein Video (auch erneut), {"all": true} = alle fehlenden,
-        {"cancel": true} = Warteschlange leeren"""
-        if data.get("cancel") is True:
-            self.library.analyzer.cancel()
-        elif data.get("all") is True:
-            self.library.analyze_missing()
-        elif not self.library.analyze(str(data["id"])):
-            return self.reply(404, b"Nicht gefunden")
-        self.json({"ok": True})
 
 
 class Server(ThreadingHTTPServer):
@@ -413,7 +356,7 @@ def lan_ip():
 
 
 def env(name):
-    """Einstellung aus der Umgebung, z. B. CLIPFEED_MODEL (für Container)."""
+    """Einstellung aus der Umgebung, z. B. CLIPFEED_DIR (für Container)."""
     return os.environ.get("CLIPFEED_" + name)
 
 
@@ -423,12 +366,8 @@ def main():
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--lan", action="store_true",
                         help="im Heimnetz freigeben, z. B. fürs Handy")
-    parser.add_argument("--model", help="oMLX-Modell für die Analyse, muss Bilder verstehen "
-                        "(sonst aus config.json oder automatisch)")
-    parser.add_argument("--llm-url", help="Analyse mit oMLX statt auf dem iPhone, "
-                        "z. B. http://127.0.0.1:8000/v1 (sonst aus config.json)")
     parser.add_argument("--data", default=env("DATA") or BASE,
-                        help="Ordner für config.json, Likes und Analysen")
+                        help="Ordner für config.json, Likes und Vorschaubilder")
     parser.add_argument("--hosts", default=env("HOSTS") or "",
                         help="weitere erlaubte Rechnernamen, mit Komma getrennt, z. B. nas.local")
     args = parser.parse_args()
@@ -440,10 +379,7 @@ def main():
     except FileNotFoundError:
         config = {}
     folder = args.dir or env("DIR") or config.get("video_dir") or BASE / "videos"
-    llm_url = args.llm_url or env("LLM_URL") or config.get("llm_url")
-    llm = LLM(llm_url, args.model or env("MODEL") or config.get("model"),
-              env("API_KEY") or config.get("api_key")) if llm_url else None
-    library = Library(folder, data / "likes.json", Analyzer(data / "analysis.json", llm))
+    library = Library(folder, data / "likes.json")
     if not library.root.is_dir():
         sys.exit("Videoordner nicht gefunden: %s" % library.root)
     Handler.library = library

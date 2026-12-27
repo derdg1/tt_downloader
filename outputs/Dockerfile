@@ -3,7 +3,6 @@ FROM python:3.12-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ffmpeg \
  && rm -rf /var/lib/apt/lists/* \
- && pip install --no-cache-dir "faster-whisper>=1.1,<2" \
  && useradd --uid 1000 clipfeed \
  && install -d -o clipfeed /data /videos
 
@@ -13,8 +12,6 @@ COPY static ./static
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    HF_HOME=/data/whisper \
-    CLIPFEED_WHISPER_DOWNLOAD=1 \
     CLIPFEED_DIR=/videos \
     CLIPFEED_DATA=/data
 

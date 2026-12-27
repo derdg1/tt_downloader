@@ -1,18 +1,17 @@
 """Videos lokal analysieren: ffmpeg (Bilder) + Whisper (Sprache) + LLM.
 
-Das LLM läuft entweder auf dem iPhone mit Apple Intelligence: Dann bereitet der Server
-die Videos nur vor, und ein Kurzbefehl holt Auftrag und Bild ab und schickt die Antwort
-zurück. Oder es läuft auf einem Server mit OpenAI-kompatibler Schnittstelle wie oMLX.
+Das LLM läuft in oMLX oder einem anderen Server mit OpenAI-kompatibler Schnittstelle.
+Das Ergebnis liegt als `<Videodatei>.clipfeed.json` neben dem Video: analyze.py schreibt
+es auf dem Mac, server.py liest es.
 """
 import base64
 import json
 import os
 import re
 import subprocess
-import threading
 import urllib.error
 import urllib.request
-from collections import deque
+from datetime import datetime, timezone
 
 LLM_URL = "http://127.0.0.1:8000/v1"  # Standard von oMLX
 # Namen, an denen man Modelle mit Bildverständnis meist erkennt
@@ -21,7 +20,7 @@ NOT_CHAT = re.compile(r"embed|rerank|whisper|ocr|tts", re.I)
 WHISPER_MODEL = "small"
 FRAMES = 6
 MAX_TRANSCRIPT = 6000  # Zeichen, die ans LLM gehen; gespeichert wird alles
-MAX_TRANSCRIPT_PHONE = 4000  # das Modell auf dem iPhone fasst weniger
+SUFFIX = ".clipfeed.json"
 
 PROMPT = """{images}
 Dateititel: {title}
@@ -49,9 +48,9 @@ def save_json(path, data):
     tmp.replace(path)
 
 
-def run(args, timeout=120, stdin=b""):
+def run(args, timeout=120):
     try:
-        return subprocess.run(args, input=stdin, stdout=subprocess.PIPE,
+        return subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, timeout=timeout).stdout
     except FileNotFoundError:
         raise SetupError("ffmpeg fehlt. Einrichten mit: ./setup.sh --ki")
@@ -118,12 +117,10 @@ class Whisper:
         if self.model is None:
             try:
                 from faster_whisper import WhisperModel
-                # Das Modell lädt sonst setup.sh. Im Container gibt es das nicht, dort
-                # wird es beim ersten Mal ins Datenvolume geladen.
-                offline = os.environ.get("CLIPFEED_WHISPER_DOWNLOAD") != "1"
+                # Nur lokal: Das Modell lädt setup.sh, hier wird nichts heruntergeladen.
                 self.model = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8",
                                           cpu_threads=max(1, (os.cpu_count() or 2) // 2),
-                                          local_files_only=offline)
+                                          local_files_only=True)
             except Exception as error:
                 print("Spracherkennung nicht verfügbar: %s" % error, flush=True)
                 self.model = False
@@ -158,15 +155,6 @@ def build_prompt(images, title, transcript):
     else:
         speech = "Ob im Video gesprochen wird, ist nicht bekannt."
     return PROMPT.format(images=images, title=title, speech=speech)
-
-
-def contact_sheet(path):
-    """Die Standbilder als ein einziges JPEG, drei nebeneinander."""
-    frames = extract_frames(path, probe(path)[0])
-    rows = (len(frames) + 2) // 3
-    return run(["ffmpeg", "-v", "error", "-f", "image2pipe", "-c:v", "mjpeg", "-i", "-",
-                "-frames:v", "1", "-vf", "tile=3x%d:padding=6" % rows,
-                "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "-"], stdin=b"".join(frames))
 
 
 class LLM:
@@ -241,141 +229,30 @@ class LLM:
         return parse_answer(text)
 
 
-class Analyzer:
-    """Arbeitet eine Warteschlange nacheinander ab und speichert die Ergebnisse."""
-
-    def __init__(self, store, llm=None, transcribe=None):
-        """Ohne llm werden Videos nur für das iPhone vorbereitet."""
-        self.store = store
-        self.llm = llm
-        self.transcribe = transcribe or Whisper()
-        self.cond = threading.Condition()
-        self.queue = deque()   # (id, Pfad, Titel)
-        self.current = None
-        self.events = []       # abgeschlossene Aufträge, fortlaufend
-        try:
-            self.results = json.loads(store.read_text("utf-8"))
-        except FileNotFoundError:
-            self.results = {}
-        threading.Thread(target=self.work, daemon=True).start()
-
-    def get(self, key, mtime):
-        """Ergebnis, sofern die Datei seitdem nicht verändert wurde."""
-        with self.cond:
-            result = self.results.get(key)
-        return public(result) if result and result["mtime"] == mtime else None
-
-    def ready(self, key, mtime):
-        """Liegt die Mitschrift für das iPhone bereit?"""
-        with self.cond:
-            return self.results.get(key, {}).get("mtime") == mtime
-
-    def prompt(self, key, title, with_image):
-        with self.cond:
-            transcript = self.results.get(key, {}).get("transcript")
-        transcript = transcript and transcript[:MAX_TRANSCRIPT_PHONE]
-        images = ("Das Bild zeigt Standbilder aus einem Video, zeilenweise von links nach rechts "
-                  "in zeitlicher Reihenfolge." if with_image else
-                  "Es geht um ein Video. Du kannst es nicht sehen, sondern kennst nur Titel, "
-                  "Gesprochenes und eingeblendeten Text.")
-        prompt = build_prompt(images, title, transcript)
-        # Der Kurzbefehl hängt den erkannten Text direkt dahinter.
-        return prompt if with_image else prompt + "\n\nIn den Bildern erkannter Text, kann Fehler enthalten:\n"
-
-    def finish(self, key, mtime, text):
-        """Antwort vom iPhone speichern."""
-        try:
-            summary, tags = parse_answer(text)
-        except AnalysisError:
-            # Kleine Modelle halten sich nicht immer an JSON, der Text zählt trotzdem.
-            summary, tags = text.split("</think>")[-1].strip()[:4000], []
-            if not summary or summary.startswith("{"):
-                raise
-        with self.cond:
-            transcript = self.results.get(key, {}).get("transcript")
-            result = {"summary": summary, "tags": tags, "transcript": transcript,
-                      "model": "Apple Intelligence", "mtime": mtime}
-            self.results[key] = result
-            self.save()
-            self.events.append({"id": key, "analysis": public(result), "ready": True, "error": None})
-
-    def save(self):
-        # Ohne Mitschrift Vorbereitetes nicht festhalten: Whisper kann noch dazukommen.
-        save_json(self.store, {k: r for k, r in self.results.items()
-                               if r["summary"] or r["transcript"] is not None})
-
-    def add_first(self, job):
-        """Einzeln angefordert: vor allen wartenden Aufträgen erledigen."""
-        with self.cond:
-            if job[0] == self.current:
-                return
-            self.queue = deque(j for j in self.queue if j[0] != job[0])
-            self.queue.appendleft(job)
-            self.cond.notify()
-
-    def add(self, jobs):
-        with self.cond:
-            busy = {job[0] for job in self.queue} | {self.current}
-            self.queue.extend(job for job in jobs if job[0] not in busy)
-            self.cond.notify()
-
-    def cancel(self):
-        """Wartende Aufträge verwerfen; der laufende wird noch fertig."""
-        with self.cond:
-            self.queue.clear()
-
-    def status(self, since):
-        with self.cond:
-            if since > len(self.events):  # Server wurde neu gestartet
-                since = 0
-            waiting = [job[0] for job in self.queue]
-            return {"current": self.current, "waiting": waiting,
-                    "next": len(self.events), "events": self.events[since:]}
-
-    def work(self):
-        while True:
-            with self.cond:
-                self.current = None
-                while not self.queue:
-                    self.cond.wait()
-                key, path, title = self.queue.popleft()
-                self.current = key
-            result, message, fatal = None, None, False
-            try:
-                result = self.analyze(path, title)
-            except AnalysisError as error:
-                message, fatal = str(error), isinstance(error, SetupError)
-            except FileNotFoundError:
-                message = "Die Datei gibt es nicht mehr."
-            except Exception as error:  # der Arbeiter darf nie sterben
-                message = "Unerwarteter Fehler: %s" % error
-            with self.cond:
-                if result:
-                    self.results[key] = result
-                    try:
-                        self.save()
-                    except OSError as error:
-                        message = "Ergebnis nicht gespeichert: %s" % error
-                if fatal:
-                    self.queue.clear()
-                self.events.append({"id": key, "analysis": public(result),
-                                    "ready": bool(result), "error": message})
-
-    def analyze(self, path, title):
-        mtime = path.stat().st_mtime
-        # zuerst: scheitert schnell, wenn oMLX nicht läuft
-        model = self.llm.pick_model() if self.llm else None
-        duration, has_audio = probe(path)
-        frames = extract_frames(path, duration) if self.llm else []
-        transcript = self.transcribe(path) if has_audio else ""
-        summary, tags = None, []
-        if self.llm:
-            summary, tags = self.llm.summarize(model, title, transcript, frames)
-        return {"summary": summary, "tags": tags, "transcript": transcript,
-                "model": model, "mtime": mtime}
+def analyze(path, title, model, llm, transcribe):
+    """Ein Video analysieren; liefert den Inhalt der Ergebnisdatei."""
+    size = path.stat().st_size
+    duration, has_audio = probe(path)
+    frames = extract_frames(path, duration)
+    transcript = transcribe(path) if has_audio else ""
+    summary, tags = llm.summarize(model, title, transcript, frames)
+    return {"version": 1, "summary": summary, "tags": tags, "transcript": transcript,
+            "model": model, "size": size,
+            "created": datetime.now(timezone.utc).isoformat(timespec="seconds")}
 
 
-def public(result):
-    if not result or not result["summary"]:
+def parse_result(raw, size):
+    """Ergebnisdatei prüfen: Felder für die App oder None, wenn sie nicht zum Video passt."""
+    try:
+        data = json.loads(raw)
+        summary, tags = data["summary"], data["tags"]
+        transcript, model = data.get("transcript"), data.get("model")
+        if data["size"] != size or not isinstance(summary, str) or not summary:
+            return None
+        if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
+            return None
+    except (ValueError, KeyError, TypeError, AttributeError):
         return None
-    return {k: result[k] for k in ("summary", "tags", "transcript", "model")}
+    return {"summary": summary, "tags": tags,
+            "transcript": transcript if isinstance(transcript, str) else None,
+            "model": model if isinstance(model, str) else "unbekanntem Modell"}
