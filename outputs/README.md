@@ -33,41 +33,31 @@ Die Lupe öffnet die Übersicht mit Suche und Ordnerfilter. Ein Tipp auf den Aut
 
 ## Videos mit lokaler KI zusammenfassen
 
-Die Analyse läuft auf einem Mac mit [oMLX](https://github.com/jundot/omlx). Liegen die Videos auf einem anderen
-Rechner, z. B. einem NUC, holt der Mac sie einzeln über SSH und schreibt das Ergebnis neben das Video. Clipfeed zeigt
-es unter „Inhalt“ und findet Videos damit auch nach ihrem Inhalt. Alles bleibt im eigenen Netz.
+Die Analyse läuft auf einem Mac mit [oMLX](https://github.com/jundot/omlx). Er holt die Videos über Clipfeed,
+fasst sie zusammen und schickt das Ergebnis zurück. Clipfeed zeigt es unter „Inhalt“ und findet Videos damit auch
+nach ihrem Inhalt. Alles bleibt im eigenen Netz, am Videoordner ändert sich nichts.
 
 **Einmalig auf dem Mac:**
 
 ```bash
 git clone https://github.com/derdg1/tt_downloader && cd tt_downloader/outputs
 ./setup.sh --ki                 # ffmpeg, Spracherkennung (rund 0,5 GB), Prüfung von oMLX
-ssh-copy-id nutzer@nuc          # Anmeldung ohne Passwort; ohne Schlüssel vorher: ssh-keygen
 ```
 
 In oMLX muss ein Modell geladen sein, das **Bilder versteht** (z. B. aus den Reihen Qwen-VL, Qwen3.5 oder Gemma 3).
 
-**Analysieren:**
+**Analysieren:** mit der Adresse, unter der du Clipfeed im Browser öffnest
 
 ```bash
-./analyze.sh nutzer@nuc:/mnt/ssd/videos --limit 3   # erster Versuch mit drei Videos
-./analyze.sh                                        # alle offenen, der Ordner ist gemerkt
+./analyze.sh homelab --limit 3  # erster Versuch mit drei Videos; auch 192.168.1.50 oder homelab:9000
+./analyze.sh                    # alle offenen, die Adresse ist gemerkt
 ```
 
-Der Befehl bearbeitet nur Videos ohne Ergebnis. Abbrechen mit Strg+C, ein neuer Start macht dort weiter. `--force`
-analysiert alle neu. Ein lokaler Ordner geht ebenso: `./analyze.sh ~/Movies`. Danach die Seite neu laden.
+Ohne Angabe gilt Port 8090. Der Befehl bearbeitet nur Videos ohne Ergebnis. Abbrechen mit Strg+C, ein neuer Start
+macht dort weiter. `--force` analysiert alle neu. Danach die Seite neu laden.
 
-Der SSH-Benutzer braucht **Schreibrecht** im Videoordner. Auf dem Rechner mit den Videos wird GNU `find` benötigt,
-wie bei jedem üblichen Linux.
-
-**Wo die Ergebnisse liegen:** neben dem Video, z. B. `pasta.mp4.clipfeed.json`:
-
-```json
-{"version": 1, "summary": "…", "tags": ["…"], "transcript": "…", "model": "…", "size": 12345678, "created": "…"}
-```
-
-So wandern sie beim Verschieben und Sichern mit. Beim Umbenennen des Videos die Datei mit umbenennen. Passt `size`
-nicht mehr zum Video, gilt es als nicht analysiert.
+Die Ergebnisse liegen bei Clipfeed in `analysis.json` (im Container im Volume `data`). Sie gehören zu Dateiname und
+Größe: In einen anderen Ordner verschobene Videos behalten sie, umbenannte gelten als neu.
 
 **Einstellungen** in `config.json` auf dem Mac, alle optional: `"model"` (sonst das erste Modell, dessen Name auf
 Bildverständnis hindeutet; bei einem reinen Textmodell drohen erfundene Inhalte), `"api_key"` (falls in oMLX
@@ -95,7 +85,7 @@ Darunter bei „Environment variables“ eintragen:
 |---|---|
 | `VIDEO_DIR` | **Pflicht:** Videoordner auf dem Docker-Rechner, z. B. `/volume1/videos` |
 | `PORT` | Port, Standard `8090`: `http://IP-DES-RECHNERS:8090` |
-| `HOSTS` | Rechnernamen, über die du die Seite öffnest, z. B. `nas.local`. Bei IP-Adressen nicht nötig |
+| `HOSTS` | nur bei einer eigenen Domain nötig, z. B. `clips.example.org`. IP-Adressen, `homelab` und `nas.local` gehen so |
 
 Zuerst muss das Image öffentlich sein: GitHub → Profil → Packages → `tt_downloader` → Package settings →
 Change visibility → Public. Alternativ in Portainer unter Registries `ghcr.io` mit GitHub-Benutzername und
@@ -125,7 +115,7 @@ Stack „Pull and redeploy“ mit „Re-pull image“ nutzen.
 
 - Die Analyse läuft nicht im Container, sondern mit `./analyze.sh` auf dem Mac.
 - Der Container läuft als Benutzer 1000 und braucht Leserechte auf den Videos. Er kann sie nicht verändern.
-- Likes und Vorschaubilder liegen im Volume `data`, die Analysen neben den Videos.
+- Likes, Analysen und Vorschaubilder liegen im Volume `data`.
 - Es gibt kein Passwort. Gib den Port nicht ins Internet frei.
 
 ## Gut zu wissen
@@ -136,6 +126,6 @@ Stack „Pull and redeploy“ mit „Re-pull image“ nutzen.
   H.264 in MP4 läuft überall.
 - Mit ffmpeg erzeugt Clipfeed nach dem Start im Hintergrund kleine Vorschaubilder (Ordner `thumbs`).
   Ohne ffmpeg bleiben die Kacheln der Übersicht leer.
-- Likes stehen in `likes.json`. Die Videodateien werden nie verändert.
+- Likes stehen in `likes.json`, Analysen in `analysis.json`. Die Videodateien werden nie verändert.
 
 Tests: `python3 -m unittest discover tests`

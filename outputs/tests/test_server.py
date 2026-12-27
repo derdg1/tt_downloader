@@ -2,7 +2,6 @@ import http.client
 import contextlib
 import io
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -81,25 +80,34 @@ class ServerTest(unittest.TestCase):
         self.assertTrue(self.videos()["anna"]["liked"])
         self.assertEqual(json.loads(self.likes.read_text()), [key])
 
-    def test_analysis_next_to_video(self):
-        video = server.Handler.library.root / "Reise" / "Meer & Strand #1.MP4"
-        file = video.with_name(video.name + analyzer.SUFFIX)
-        good = {"summary": "Am Meer.", "tags": ["Meer"], "transcript": None, "model": "m", "size": 10}
+    def test_analysis(self):
+        clip = self.videos()["Reise"]
+        good = {"id": clip["id"], "summary": "Am Meer.", "tags": ["Meer"], "transcript": None, "model": "m"}
+        send = lambda data: self.request("POST", "/api/analysis", json.dumps(data),
+                                         **{"Content-Type": "application/json"})[0].status
+        for bad in [{**good, "tags": [1]}, {**good, "summary": " "}, {**good, "transcript": 5}, {"id": "x"}, [], 5]:
+            self.assertEqual(send(bad), 400, bad)
+        self.assertEqual(send({**good, "id": "weg"}), 404)
+        self.assertEqual(send({**good, "transcript": "x" * 1100000}), 400)
         self.assertIsNone(self.videos()["Reise"]["analysis"])
-        file.write_text(json.dumps(good))
-        self.assertEqual(self.videos()["Reise"]["analysis"],
-                         {"summary": "Am Meer.", "tags": ["Meer"], "transcript": None, "model": "m"})
-        for number, bad in enumerate([{**good, "size": 11}, {**good, "tags": [1]}, {**good, "summary": ""}, [], 5]):
-            file.write_text(json.dumps(bad))
-            os.utime(file, (number, number))
-            self.assertIsNone(self.videos()["Reise"]["analysis"], bad)
-        file.write_text("{kaputt")
-        self.assertIsNone(self.videos()["Reise"]["analysis"])
+        self.assertEqual(send(good), 200)
+        expected = {"summary": "Am Meer.", "tags": ["Meer"], "transcript": None, "model": "m"}
+        self.assertEqual(self.videos()["Reise"]["analysis"], expected)
+        root = server.Handler.library.root
+        server.Handler.library = server.Library(root, self.likes)  # Neustart
+        (root / "Reise" / "Meer & Strand #1.MP4").rename(root / "Meer & Strand #1.MP4")
+        self.assertEqual(self.videos()["videos"]["analysis"], expected)
+        (root / "Meer & Strand #1.MP4").write_bytes(b"anderes Video")
+        self.assertIsNone(self.videos()["videos"]["analysis"])
 
     def test_foreign_host_blocked(self):
         self.assertEqual(self.request("GET", "/api/videos", Host="evil.example")[0].status, 403)
         self.assertFalse(server.host_allowed("evil.example", {"nas.local"}))
-        self.assertTrue(server.host_allowed("NAS.local:8080", {"nas.local"}))
+        for host in ("NAS.local:8080", "homelab:8090", "192.168.1.5", "[::1]:80", "localhost"):
+            self.assertTrue(server.host_allowed(host), host)
+        for host in ("", "evil.example:8090", "local.evil.example"):
+            self.assertFalse(server.host_allowed(host), host)
+        self.assertTrue(server.host_allowed("clips.example.org", {"clips.example.org"}))
 
 
 class FakeLLM(BaseHTTPRequestHandler):
@@ -130,18 +138,9 @@ class FakeLLM(BaseHTTPRequestHandler):
         self.reply({"choices": [{"message": {"content": content}}]})
 
 
-FAKE_SSH = """#!/bin/sh
-# Führt den Befehl lokal aus, so wie sshd ihn der Shell übergibt
-[ -n "$FAKE_SSH_DOWN" ] && { echo "Connection refused" >&2; exit 255; }
-for last; do :; done
-case " $* " in *" -O exit "*|*" -N "*) exit 0;; esac
-exec sh -c "$last"
-"""
-
-
 @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg fehlt")
 class AnalyzeTest(unittest.TestCase):
-    NAMES = ["einfach.mp4.mkv", "-a%d.mkv", "Küche & Co/Omas 'beste' \"Pasta\" $HOME.mkv", "Zeile\numbruch.mkv"]
+    NAMES = ["-a%d.mkv", "Küche/Omas 'beste' Pasta #1.mkv", "7344668169237318944.mkv"]
 
     @classmethod
     def setUpClass(cls):
@@ -154,34 +153,36 @@ class AnalyzeTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
+    def serve(self, srv):
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return "127.0.0.1:%d" % srv.server_port
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name)
-        self.root = self.base / "Videos am NUC"
-        for name in self.NAMES + [".versteckt/x.mkv"]:
+        self.root = self.base / "videos"
+        for name in self.NAMES + ["._7344668169237318944.mkv"]:
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(self.sample, self.root / name)
-        (self.root / "einfach.mp4.info.json").write_text('{"title": "Titel aus yt-dlp"}')
-        ssh = self.base / "bin" / "ssh"
-        ssh.parent.mkdir()
-        ssh.write_text(FAKE_SSH)
-        ssh.chmod(0o755)
-        env = {"PATH": "%s:%s" % (ssh.parent, os.environ["PATH"])}
-        for patch in (unittest.mock.patch.dict(os.environ, env),
-                      unittest.mock.patch.object(analyze, "BASE", self.base)):
-            patch.start()
-            self.addCleanup(patch.stop)
+        self.before = self.files()
+        server.Handler.library = server.Library(self.root, self.base / "likes.json")
+        self.clipfeed = self.serve(server.Server(("127.0.0.1", 0), server.Handler))
+        patch = unittest.mock.patch.object(analyze, "BASE", self.base)
+        patch.start()
+        self.addCleanup(patch.stop)
         FakeLLM.calls, FakeLLM.strict = [], False
         FakeLLM.models = ["Qwen3-8B-4bit", "Qwen3-VL-Embedding-2B", "Qwen3-VL-4B-Instruct-4bit"]
-        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeLLM)
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
-        self.addCleanup(self.srv.server_close)
-        self.addCleanup(self.srv.shutdown)
+        self.llm = self.serve(ThreadingHTTPServer(("127.0.0.1", 0), FakeLLM))
         self.configure()
 
+    def files(self):
+        return sorted(str(p) for p in self.root.rglob("*"))
+
     def configure(self, **changes):
-        config = {"llm_url": "http://127.0.0.1:%d/v1" % self.srv.server_port, "api_key": "geheim", **changes}
+        config = {"llm_url": "http://%s/v1" % self.llm, "api_key": "geheim", **changes}
         (self.base / "config.json").write_text(json.dumps(config))
 
     def run_it(self, *args):
@@ -191,68 +192,46 @@ class AnalyzeTest(unittest.TestCase):
         return code, out.getvalue()
 
     def results(self):
-        return sorted(str(p.relative_to(self.root)) for p in self.root.rglob("*" + analyzer.SUFFIX))
+        return [v["analysis"] for v in server.Handler.library.scan() if v["analysis"]]
 
-    def check_full_run(self, target):
-        code, out = self.run_it(target, "--limit", "1")
+    def test_full_run(self):
+        code, out = self.run_it(self.clipfeed, "--limit", "1")
         self.assertEqual((code, len(self.results())), (0, 1), out)
-        code, out = self.run_it()  # Ordner ist gemerkt
+        code, out = self.run_it()  # Adresse ist gemerkt
         self.assertEqual(code, 0, out)
-        self.assertIn("4 Videos, 3 davon offen", out)
-        self.assertEqual(self.results(), sorted(n + analyzer.SUFFIX for n in self.NAMES))
-        self.assertFalse(list(self.root.rglob("*.tmp")))
-        videos = server.Library(self.root, self.base / "likes.json").scan()
-        self.assertEqual([v["analysis"] for v in videos], [{
-            "summary": "Ein Testbild.", "tags": ["Test", "Farben"], "transcript": "Hallo Welt",
-            "model": "Qwen3-VL-4B-Instruct-4bit"}] * 4)
-        prompts = [data["messages"][0]["content"] for _, data in FakeLLM.calls]
-        self.assertEqual({len(p) for p in prompts}, {analyzer.FRAMES + 1})
-        self.assertTrue(any("Titel aus yt-dlp" in p[-1]["text"] for p in prompts))
-        code, out = self.run_it()
-        self.assertIn("4 Videos, 0 davon offen", out)
-        self.assertEqual(len(FakeLLM.calls), 4)
-
-    def test_local(self):
-        self.check_full_run(str(self.root))
-
-    def test_ssh(self):
-        self.check_full_run("ich@nuc:%s" % self.root)
-
-    def test_changed_video_is_open_again(self):
-        self.run_it("nuc:%s" % self.root)
-        with open(self.root / "-a%d.mkv", "ab") as file:
-            file.write(b"\0")
-        self.assertIn("4 Videos, 1 davon offen", self.run_it()[1])
+        self.assertIn("3 Videos, 2 davon offen", out)
+        self.assertEqual(self.results(), [{"summary": "Ein Testbild.", "tags": ["Test", "Farben"],
+                                           "transcript": "Hallo Welt", "model": "Qwen3-VL-4B-Instruct-4bit"}] * 3)
+        for _, data in FakeLLM.calls:
+            self.assertEqual(len(data["messages"][0]["content"]), analyzer.FRAMES + 1)
+        self.assertIn("3 Videos, 0 davon offen", self.run_it()[1])
+        self.assertEqual(len(FakeLLM.calls), 3)
+        self.assertEqual(self.files(), self.before)  # Videoordner unberührt
+        self.assertIn("3 analysiert", self.run_it("--force")[1])
 
     def test_bad_video_does_not_stop(self):
-        (self.root / "!kaputt.mp4").write_text("kaputt")
+        (self.root / "rename.sh.mp4").write_text("kaputt")
         FakeLLM.strict = True  # Server ohne Option zum Abschalten des Denkens
-        code, out = self.run_it("nuc:%s" % self.root)
-        self.assertEqual((code, len(self.results())), (1, 4), out)
-        self.assertIn("4 analysiert, 1 fehlgeschlagen", out)
+        code, out = self.run_it(self.clipfeed)
+        self.assertEqual((code, len(self.results())), (1, 3), out)
+        self.assertIn("3 analysiert, 1 fehlgeschlagen", out)
 
     def test_setup_problems_stop(self):
-        target = "nuc:%s" % self.root
-        for config, text in [({"llm_url": "http://127.0.0.1:1/v1"}, "nicht erreichbar"),
+        for config, text in [({"llm_url": "http://127.0.0.1:1/v1"}, "oMLX ist unter"),
                              ({"api_key": None}, "API-Key"), ({"model": "weg"}, "weg gibt es")]:
             self.configure(**config)
-            code, out = self.run_it(target)
+            code, out = self.run_it(self.clipfeed)
             self.assertEqual(code, 1)
             self.assertIn(text, out)
-        self.assertIn("nicht nutzbar", self.run_it("nuc:/gibt/es/nicht")[1])
-        self.assertIn("nicht gefunden", self.run_it("/gibt/es/nicht")[1])
-        with unittest.mock.patch.dict(os.environ, {"FAKE_SSH_DOWN": "1"}):
-            self.assertIn("SSH-Verbindung zu nuc fehlgeschlagen: Connection refused", self.run_it(target)[1])
+        self.assertIn("Clipfeed ist unter http://127.0.0.1:1 nicht erreichbar", self.run_it("127.0.0.1:1")[1])
+        self.assertIn("kein aktuelles Clipfeed", self.run_it(self.llm)[1])
         self.assertEqual(self.results(), [])
 
-    def test_incomplete_transfer_keeps_nothing(self):
-        source = analyze.SshSource("nuc", str(self.root))
-        self.addCleanup(source.close)
-        run = source.run
-        source.run = lambda command, stdin=b"", **more: run(command, stdin[:-1], **more)
-        with self.assertRaises(analyzer.SetupError):
-            source.write("x.mkv" + analyzer.SUFFIX, b"{}")
-        self.assertEqual(self.results(), [])
+    def test_address(self):
+        for given, url in [("homelab", "http://homelab:8090"), ("192.168.1.5:9000", "http://192.168.1.5:9000"),
+                           ("http://homelab:8090/", "http://homelab:8090"), ("https://a.de/x", "https://a.de"),
+                           ("ich@homelab:/mnt/extssd/video", "http://homelab:8090")]:
+            self.assertEqual(analyze.address(given), url)
 
     def test_thumbnail_is_cached(self):
         thumbs = server.Thumbnails(self.base / "thumbs")

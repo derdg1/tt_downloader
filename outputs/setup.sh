@@ -80,7 +80,7 @@ python3 -c 'import json; print("  " + json.load(open("config.json", encoding="ut
 echo "Starten:            ./start.sh"
 echo "Auch fürs Handy:    ./start.sh --lan"
 if $ki; then
-  echo "Videos analysieren: ./analyze.sh nutzer@nuc:/mnt/ssd/videos"
+  echo "Videos analysieren: ./analyze.sh ADRESSE   (die, unter der du Clipfeed öffnest)"
 else
   echo "KI-Analyse (Mac):   ./setup.sh --ki"
 fi

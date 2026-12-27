@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from analyzer import SUFFIX, AnalysisError, parse_result, save_json, thumbnail
+from analyzer import AnalysisError, check_result, save_json, thumbnail
 
 BASE = Path(__file__).resolve().parent
 STATIC = {
@@ -35,6 +35,12 @@ VIDEO_TYPES = {
     ".mkv": "video/x-matroska",
     ".ogv": "video/ogg",
 }
+MAX_BODY = {"/api/like": 4096, "/api/analysis": 1024 * 1024}
+
+
+def result_key(path, size):
+    """Name und Größe: gilt auch nach dem Verschieben, aber nicht für ein ersetztes Video."""
+    return hashlib.sha1(os.fsencode(path.name) + b"|%d" % size).hexdigest()
 
 
 def text(value):
@@ -96,7 +102,11 @@ class Library:
         self.likes_file = Path(likes_file)
         self.thumbs = Thumbnails(self.likes_file.parent / "thumbs")
         self.sidecars = {}  # Pfad -> (Änderungszeit, Titel, Autor)
-        self.results = {}   # Pfad -> (Änderungszeit, Größe, Analyse)
+        self.results_file = self.likes_file.with_name("analysis.json")
+        try:
+            self.results = json.loads(self.results_file.read_text("utf-8"))
+        except FileNotFoundError:
+            self.results = {}
         self.lock = threading.Lock()
         self.files = {}
         try:
@@ -129,8 +139,7 @@ class Library:
                     "author": printable(author or rel.parent.name or self.root.name),
                     "folder": printable(parent),
                     "mtime": stat.st_mtime,
-                    "analysis": (self.analysis(path, stat.st_size)
-                                 if name + SUFFIX in present else None),
+                    "analysis": self.results.get(result_key(path, stat.st_size)),
                 })
         videos.sort(key=lambda v: v["mtime"], reverse=True)
         with self.lock:
@@ -150,17 +159,18 @@ class Library:
             known = self.sidecars[video] = (mtime, *read_sidecar(video))
         return known[1:]
 
-    def analysis(self, video, size):
-        """Vom Mac geschriebenes Ergebnis; unveränderte Dateien werden nicht erneut gelesen."""
-        file = video.with_name(video.name + SUFFIX)
+    def save_result(self, key, result):
+        path = self.path(key)
+        if path is None:
+            return False
         try:
-            mtime = file.stat().st_mtime_ns
-            known = self.results.get(video)
-            if not known or known[:2] != (mtime, size):
-                known = self.results[video] = (mtime, size, parse_result(file.read_bytes(), size))
+            size = path.stat().st_size
         except OSError:
-            return None
-        return known[2]
+            return False
+        with self.lock:
+            self.results[result_key(path, size)] = result
+            save_json(self.results_file, self.results)
+        return True
 
     def warm_up(self):
         """Vorschaubilder im Hintergrund erzeugen, neueste zuerst."""
@@ -208,13 +218,15 @@ def parse_range(header, size):
 
 
 def host_allowed(header, extra=()):
-    """Schutz vor DNS-Rebinding: nur IP-Adressen, eigene und freigegebene Namen."""
+    """Schutz vor DNS-Rebinding: Fremde Webseiten brauchen eine Domain mit Punkt. Erlaubt sind
+    daher IP-Adressen, Namen aus dem Heimnetz und ausdrücklich freigegebene."""
     try:
         host = urlsplit("//" + (header or "")).hostname or ""
     except ValueError:
         return False
-    own = socket.gethostname().lower()
-    if host in {"localhost", own, own.split(".")[0] + ".local"} or host in extra:
+    if host and "." not in host and ":" not in host or host.endswith(".local"):
+        return True
+    if host == socket.gethostname().lower() or host in extra:
         return True
     try:
         ipaddress.ip_address(host)
@@ -262,6 +274,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, (BASE / "static" / name).read_bytes(), ctype)
         if path == "/api/videos":
             return self.json({"root": printable(str(self.library.root)),
+                              "takes_analysis": True,
                               "videos": self.library.scan()})
         if path.startswith("/media/"):
             return self.media(path[len("/media/"):])
@@ -320,18 +333,19 @@ class Handler(BaseHTTPRequestHandler):
         is_json = self.headers.get_content_type() == "application/json"
         length = self.headers.get("Content-Length", "")
         if (not host_allowed(self.headers.get("Host"), self.hosts) or not is_json
-                or not length.isdigit() or int(length) > 4096):
+                or not length.isdigit() or int(length) > MAX_BODY.get(self.path, 0)):
             self.close_connection = True
             return self.reply(400, b"Ungueltige Anfrage")
         raw = self.rfile.read(int(length))
-        if self.path != "/api/like":
-            return self.reply(404, b"Nicht gefunden")
         try:
             data = json.loads(raw)
+            if self.path == "/api/analysis":
+                saved = self.library.save_result(str(data["id"]), check_result(data))
+                return self.json({"ok": True}) if saved else self.reply(404, b"Nicht gefunden")
             key, liked = data["id"], data["liked"]
             if not isinstance(key, str) or not isinstance(liked, bool):
                 raise TypeError
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, AttributeError):
             return self.reply(400, b"Ungueltige Anfrage")
         if not self.library.like(key, liked):
             return self.reply(404, b"Nicht gefunden")
@@ -367,7 +381,7 @@ def main():
     parser.add_argument("--lan", action="store_true",
                         help="im Heimnetz freigeben, z. B. fürs Handy")
     parser.add_argument("--data", default=env("DATA") or BASE,
-                        help="Ordner für config.json, Likes und Vorschaubilder")
+                        help="Ordner für config.json, Likes, Analysen und Vorschaubilder")
     parser.add_argument("--hosts", default=env("HOSTS") or "",
                         help="weitere erlaubte Rechnernamen, mit Komma getrennt, z. B. nas.local")
     args = parser.parse_args()
