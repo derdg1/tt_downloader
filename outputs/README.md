@@ -60,8 +60,8 @@ Die Ergebnisse liegen bei Clipfeed in `analysis.json` (im Container im Volume `d
 Größe: In einen anderen Ordner verschobene Videos behalten sie, umbenannte gelten als neu.
 
 **Einstellungen** in `config.json` auf dem Mac, alle optional: `"model"` (sonst das erste Modell, dessen Name auf
-Bildverständnis hindeutet; bei einem reinen Textmodell drohen erfundene Inhalte), `"api_key"` (falls in oMLX
-eingestellt), `"llm_url"` (sonst `http://127.0.0.1:8000/v1`).
+Bildverständnis hindeutet; bei einem reinen Textmodell drohen erfundene Inhalte), `"api_key"` (sonst der
+Schlüssel, den oMLX auf diesem Mac gespeichert hat), `"llm_url"` (sonst `http://127.0.0.1:8000/v1`).
 
 **Grenzen:** Das Modell sieht nur sechs Standbilder und höchstens die ersten 6000 Zeichen des Gesprochenen. Bei langen
 Videos fehlt daher Inhalt, und Fehler sind möglich. Ohne Whisper zählen nur die Bilder.

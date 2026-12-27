@@ -33,12 +33,11 @@ fi
 
 if [ -n "$dir" ]; then
   python3 - "$dir" <<'PY'
-import json, sys
+import json, pathlib, sys, analyzer
 try:
-    with open("config.json", encoding="utf-8") as f:
-        config = json.load(f)
-except FileNotFoundError:
-    config = {}
+    config = analyzer.read_config(pathlib.Path("config.json"))
+except analyzer.SetupError as error:
+    sys.exit("Fehler: %s" % error)
 config["video_dir"] = sys.argv[1]
 with open("config.json", "w", encoding="utf-8") as f:
     json.dump(config, f, indent=2, ensure_ascii=False)
@@ -64,10 +63,9 @@ faster_whisper.download_model(analyzer.WHISPER_MODEL)'; }; then
   fi
 
   python3 - <<'PY'
-import json, analyzer
-with open("config.json", encoding="utf-8") as f:
-    config = json.load(f)
+import pathlib, analyzer
 try:
+    config = analyzer.read_config(pathlib.Path("config.json"))
     llm = analyzer.LLM(config.get("llm_url"), config.get("model"), config.get("api_key"))
     print("oMLX gefunden, Modell für die Analyse:", llm.pick_model())
 except analyzer.AnalysisError as error:
@@ -75,8 +73,7 @@ except analyzer.AnalysisError as error:
 PY
 fi
 
-echo "Fertig. Videoordner:"
-python3 -c 'import json; print("  " + json.load(open("config.json", encoding="utf-8"))["video_dir"])'
+echo "Fertig."
 echo "Starten:            ./start.sh"
 echo "Auch fürs Handy:    ./start.sh --lan"
 if $ki; then
