@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Videos mit oMLX analysieren:  ./analyze.sh nutzer@nuc:/mnt/ssd/videos
+# Videos mit oMLX analysieren:  ./analyze.sh homelab
 dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 python=python3
 [ -x "$dir/.venv/bin/python" ] && python="$dir/.venv/bin/python"

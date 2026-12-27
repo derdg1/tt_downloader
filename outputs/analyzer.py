@@ -1,8 +1,7 @@
 """Videos lokal analysieren: ffmpeg (Bilder) + Whisper (Sprache) + LLM.
 
 Das LLM läuft in oMLX oder einem anderen Server mit OpenAI-kompatibler Schnittstelle.
-Das Ergebnis liegt als `<Videodatei>.clipfeed.json` neben dem Video: analyze.py schreibt
-es auf dem Mac, server.py liest es.
+analyze.py ruft das auf dem Mac auf und schickt das Ergebnis an server.py.
 """
 import base64
 import json
@@ -11,7 +10,6 @@ import re
 import subprocess
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
 
 LLM_URL = "http://127.0.0.1:8000/v1"  # Standard von oMLX
 # Namen, an denen man Modelle mit Bildverständnis meist erkennt
@@ -20,7 +18,6 @@ NOT_CHAT = re.compile(r"embed|rerank|whisper|ocr|tts", re.I)
 WHISPER_MODEL = "small"
 FRAMES = 6
 MAX_TRANSCRIPT = 6000  # Zeichen, die ans LLM gehen; gespeichert wird alles
-SUFFIX = ".clipfeed.json"
 
 PROMPT = """{images}
 Dateititel: {title}
@@ -230,29 +227,20 @@ class LLM:
 
 
 def analyze(path, title, model, llm, transcribe):
-    """Ein Video analysieren; liefert den Inhalt der Ergebnisdatei."""
-    size = path.stat().st_size
+    """Ein Video analysieren; liefert die Felder, die Clipfeed speichert."""
     duration, has_audio = probe(path)
     frames = extract_frames(path, duration)
     transcript = transcribe(path) if has_audio else ""
     summary, tags = llm.summarize(model, title, transcript, frames)
-    return {"version": 1, "summary": summary, "tags": tags, "transcript": transcript,
-            "model": model, "size": size,
-            "created": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    return {"summary": summary, "tags": tags, "transcript": transcript, "model": model}
 
 
-def parse_result(raw, size):
-    """Ergebnisdatei prüfen: Felder für die App oder None, wenn sie nicht zum Video passt."""
-    try:
-        data = json.loads(raw)
-        summary, tags = data["summary"], data["tags"]
-        transcript, model = data.get("transcript"), data.get("model")
-        if data["size"] != size or not isinstance(summary, str) or not summary:
-            return None
-        if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
-            return None
-    except (ValueError, KeyError, TypeError, AttributeError):
-        return None
-    return {"summary": summary, "tags": tags,
-            "transcript": transcript if isinstance(transcript, str) else None,
-            "model": model if isinstance(model, str) else "unbekanntem Modell"}
+def check_result(data):
+    """Empfangenes Ergebnis auf die bekannten Felder kürzen; ValueError, wenn es ungültig ist."""
+    result = {key: data.get(key) for key in ("summary", "tags", "transcript", "model")}
+    if (not isinstance(result["summary"], str) or not result["summary"].strip()
+            or not isinstance(result["tags"], list) or not all(isinstance(t, str) for t in result["tags"])
+            or not isinstance(result["transcript"], (str, type(None)))
+            or not isinstance(result["model"], str)):
+        raise ValueError("Ergebnis ungültig")
+    return result

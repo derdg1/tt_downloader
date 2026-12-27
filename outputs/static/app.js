@@ -492,7 +492,7 @@ function paintSheet() {
       + (analysis.transcript === null ? " Ohne Gesprochenes: Die Spracherkennung war nicht eingerichtet." : "")));
   } else {
     nodes.push(el("p", "", "Noch nicht analysiert."),
-      el("p", "dim", "Starte ./analyze.sh auf dem Mac und lade danach diese Seite neu."));
+      el("p", "dim", "Starte auf dem Mac ./analyze.sh " + location.host + " und lade danach diese Seite neu."));
   }
   $("#sheet-body").replaceChildren(...nodes);
   $("#sheet").scrollTop = 0;
